@@ -9,5 +9,6 @@ data/temp_verify_*
 data/temp_upload_*
 data/*.csv
 data/*.zip
+data/.cli_*
 AGENTS.md
 SKILL.md

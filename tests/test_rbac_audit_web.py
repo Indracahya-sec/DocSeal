@@ -243,3 +243,101 @@ def test_partner_ready_features_password_cert_and_backup(full_env: Path):
     assert b"Hanya Admin" in denied_backup.data
     bad_cert = client.post("/verify/certificate", data={"doc_id": reg["doc_id"], "current_hash": "bukan-hash"})
     assert bad_cert.status_code == 302
+
+
+def test_simplified_cli_role_commands(full_env: Path, monkeypatch: pytest.MonkeyPatch):
+    import sys
+
+    from src.cli import main_cli
+
+    monkeypatch.setattr(main_cli, "DUMMY_DIR", full_env / "dummy_docs")
+    monkeypatch.setattr(main_cli, "ENCRYPTED_DIR", full_env / "encrypted")
+    monkeypatch.setattr(main_cli, "SESSION_FILE", full_env / ".cli_session")
+    monkeypatch.setattr(main_cli, "KEY_FILE", full_env / ".cli_key")
+    monkeypatch.setattr("tests.generate_dummy.DUMMY_DIR", full_env / "dummy_docs")
+
+    def run_cli(*args: str, pwd: str | None = None) -> None:
+        if pwd is not None:
+            monkeypatch.setattr(main_cli.sys.stdin, "isatty", lambda: False)
+            monkeypatch.setattr("builtins.input", lambda prompt="": pwd)
+        monkeypatch.setattr(sys, "argv", ["docseal", *args])
+        main_cli.main()
+
+    # Sandi salah wajib ditolak
+    with pytest.raises(SystemExit):
+        run_cli("login", "admin", pwd="salah123")
+
+    # Generate PDF + Operator workflow (dengan input sandi)
+    run_cli("gen", "Surat_CLI_01", "-i", "Paragraf satu.\n\nParagraf dua.")
+    run_cli("login", "operator", pwd="operator123")
+    run_cli("upload", "Surat_CLI_01")
+    run_cli("encrypt", "1", "KunciCLI123")
+    run_cli("decrypt", "1", "KunciCLI123")
+    assert (full_env / "dummy_docs" / "Decrypted_Surat_CLI_01_v1.pdf").exists()
+
+    # Staf workflow: upload masuk PENDING, Staf dilarang approve sendiri, Operator approve
+    run_cli("gen", "Surat_Staf_01", "-i", "Pengajuan dokumen dari loket staf.")
+    run_cli("login", "staf", pwd="staf123")
+    run_cli("verify", "1", "Surat_CLI_01")
+    run_cli("upload", "Surat_Staf_01")
+    run_cli("pending")
+    with pytest.raises(SystemExit):
+        run_cli("approve", "2")
+    with pytest.raises(SystemExit):
+        run_cli("verify", "2", "Surat_Staf_01")
+
+    run_cli("login", "operator", pwd="operator123")
+    run_cli("approve", "2")
+
+    run_cli("login", "staf", pwd="staf123")
+    run_cli("verify", "2", "Surat_Staf_01")
+    run_cli("scan")
+
+    # Auditor & Admin workflows
+    run_cli("login", "auditor", pwd="auditor123")
+    run_cli("logs")
+    run_cli("export", str(full_env / "cli_audit.csv"))
+    assert (full_env / "cli_audit.csv").exists()
+
+    run_cli("login", "admin", pwd="admin123")
+    run_cli("add-user", "pegawai_cli", "pass123", "staf")
+    run_cli("users")
+    run_cli("backup", str(full_env / "cli_backup.zip"))
+    assert (full_env / "cli_backup.zip").exists()
+    run_cli("exit")
+    assert not (full_env / ".cli_session").exists()
+
+
+def test_web_approval_workflow_staf_operator_admin(full_env: Path):
+    client = app.test_client()
+
+    # 1. Staf unggah 2 berkas -> keduanya masuk PENDING_APPROVAL
+    client.post("/login", data={"username": "staf", "password": "staf123"})
+    r1 = client.post(
+        "/upload",
+        data={"doc_name": "Ajuan_Staf_A", "file": (io.BytesIO(b"%PDF-1.4 AJUAN_STAF_A"), "a.pdf")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert b"PENDING" in r1.data
+
+    client.post(
+        "/upload",
+        data={"doc_name": "Ajuan_Staf_B", "file": (io.BytesIO(b"%PDF-1.4 AJUAN_STAF_B"), "b.pdf")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+
+    # 2. Staf ditolak jika mencoba approve sendiri
+    denied = client.post("/documents/1/review", data={"decision": "approve"}, follow_redirects=True)
+    assert b"Akses Ditolak" in denied.data
+
+    # 3. Operator menyetujui berkas #1 -> APPROVED
+    client.post("/login", data={"username": "operator", "password": "operator123"})
+    ok_app = client.post("/documents/1/review", data={"decision": "approve"}, follow_redirects=True)
+    assert b"APPROVED" in ok_app.data
+
+    # 4. Admin menolak berkas #2 -> REJECTED
+    client.post("/login", data={"username": "admin", "password": "admin123"})
+    ok_rej = client.post("/documents/2/review", data={"decision": "reject"}, follow_redirects=True)
+    assert b"REJECTED" in ok_rej.data

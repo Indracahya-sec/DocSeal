@@ -16,9 +16,12 @@ CREATE TABLE IF NOT EXISTS documents (
     sha256_hash TEXT NOT NULL,
     version INTEGER NOT NULL DEFAULT 1,
     is_encrypted INTEGER NOT NULL DEFAULT 0,
+    approval_status TEXT NOT NULL DEFAULT 'APPROVED' CHECK(approval_status IN ('PENDING', 'APPROVED', 'REJECTED')),
     uploaded_by INTEGER NOT NULL,
+    approved_by INTEGER,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (uploaded_by) REFERENCES users(user_id)
+    FOREIGN KEY (uploaded_by) REFERENCES users(user_id),
+    FOREIGN KEY (approved_by) REFERENCES users(user_id)
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -51,3 +54,8 @@ def init_db() -> None:
     """Membuat tabel users, documents, audit_logs, dan trigger immutable jika belum ada."""
     with db_session() as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(documents)")}
+        if "approval_status" not in cols:
+            conn.execute("ALTER TABLE documents ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'APPROVED'")
+        if "approved_by" not in cols:
+            conn.execute("ALTER TABLE documents ADD COLUMN approved_by INTEGER REFERENCES users(user_id)")

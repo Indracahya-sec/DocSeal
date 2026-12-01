@@ -1,16 +1,22 @@
 import argparse
+import hashlib
+import hmac
+import secrets
 import sqlite3
 import sys
 from collections.abc import Callable
+from getpass import getpass
 from pathlib import Path
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
 
+from src.config import DATA_DIR, DB_PATH, DUMMY_DIR, ENCRYPTED_DIR, ensure_directories
 from src.core.audit import create_system_backup_zip, export_audit_logs_csv, log_action
 from src.core.crypto import decrypt_document, encrypt_document
 from src.core.hasher import (
     register_document,
+    review_document,
     scan_all_documents_integrity,
     verify_document_integrity,
 )
@@ -23,241 +29,316 @@ from src.core.rbac import (
     list_users,
 )
 from src.database.connection import db_session
+from src.database.seed import seed_database
 from tests.generate_dummy import (
     create_custom_pdf,
     create_verification_certificate_pdf,
     interactive_prompt,
 )
 
+SESSION_FILE = DATA_DIR / ".cli_session"
+KEY_FILE = DATA_DIR / ".cli_key"
 
-def require_auth_and_perm(username: str, password: str | None, action: str) -> dict[str, Any]:
-    """Memvalidasi kredensial dan hak akses RBAC sebelum mengeksekusi sub-command CLI."""
-    # shortcut: defaults to <user>123 for demo CLI convenience, pass -p when using custom password
-    pwd = password if password is not None else f"{username}123"
-    if not (user := authenticate_user(username, pwd)):
-        print("[-] Autentikasi Gagal: Username atau password salah!")
-        sys.exit(1)
 
-    if not has_permission(user["role"], action):
-        log_action(
-            user["user_id"],
-            action,
-            "ACCESS_DENIED",
-            details=f"Role '{user['role']}' ditolak saat menjalankan aksi '{action}' via CLI",
-        )
-        print(f"[-] Akses Ditolak (RBAC): Role '{user['role']}' tidak diizinkan melakukan '{action}'.")
-        sys.exit(1)
+def _cli_key() -> bytes:
+    ensure_directories()
+    if not KEY_FILE.exists():
+        KEY_FILE.write_bytes(secrets.token_bytes(32))
+        KEY_FILE.chmod(0o600)
+    return KEY_FILE.read_bytes()
 
+
+def _save_session(username: str) -> None:
+    sig = hmac.new(_cli_key(), username.encode(), hashlib.sha256).hexdigest()
+    SESSION_FILE.write_text(f"{username}:{sig}", encoding="utf-8")
+    SESSION_FILE.chmod(0o600)
+
+
+def _load_session() -> str | None:
+    if not SESSION_FILE.exists() or ":" not in (raw := SESSION_FILE.read_text(encoding="utf-8").strip()):
+        return None
+    username, sig = raw.split(":", 1)
+    return username if hmac.compare_digest(sig, hmac.new(_cli_key(), username.encode(), hashlib.sha256).hexdigest()) else None
+
+
+def _ask_pwd(pwd: str | None = None, prompt: str = "Masukkan sandi: ") -> str:
+    return pwd if pwd is not None else (getpass(prompt) if sys.stdin.isatty() else input(prompt).strip())
+
+
+def _req(val: Any, msg: str) -> Any:
+    if val is None or val == "":
+        raise ValueError(msg)
+    return val
+
+
+def _find_pdf(name_or_path: str) -> Path:
+    p = Path(name_or_path)
+    return next((c for c in (p, p.with_suffix(".pdf"), DUMMY_DIR / p.name, DUMMY_DIR / f"{p.stem}.pdf") if c.is_file()), p)
+
+
+def _resolve_doc_id(target: Any, pending_only: bool = False) -> int:
+    raw = str(_req(target, "Masukkan ID atau nama dokumen!")).strip()
+    if raw.isdigit():
+        return int(raw)
+    status_val = "PENDING" if pending_only else "APPROVED"
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT doc_id FROM documents WHERE doc_name = ? AND approval_status = ? ORDER BY version DESC LIMIT 1",
+            (Path(raw).stem, status_val),
+        ).fetchone()
+    if not row:
+        raise ValueError(f"Dokumen '{raw}' berstatus {status_val} tidak ditemukan.")
+    return int(row["doc_id"])
+
+
+def require_auth_and_perm(username: str | None, password: str | None, action: str | None = None) -> dict[str, Any]:
+    """Memvalidasi sesi/kredensial pengguna dengan sandi wajib dan mengecek izin RBAC."""
+    if username:
+        user = authenticate_user(username, _ask_pwd(password))
+    elif saved := _load_session():
+        if password is not None:
+            user = authenticate_user(saved, password)
+        else:
+            with db_session() as conn:
+                row = conn.execute("SELECT * FROM users WHERE username = ?", (saved,)).fetchone()
+            user = dict(row) if row else None
+    else:
+        sys.exit("[-] Belum login! Jalankan './docseal login <role/username>' terlebih dahulu.")
+
+    if not user:
+        sys.exit("[-] Autentikasi Gagal: Username atau sandi salah (atau akun terkunci)!")
+
+    if action and not has_permission(user["role"], action):
+        log_action(user["user_id"], action, "ACCESS_DENIED", details=f"Role '{user['role']}' ditolak aksi '{action}' via CLI")
+        sys.exit(f"[-] Akses Ditolak (RBAC): Role '{user['role']}' tidak diizinkan melakukan '{action}'.")
     return user
 
 
-def cmd_list() -> None:
-    """Menampilkan daftar dokumen yang terdaftar di database."""
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="DocSeal CLI - Sistem Proteksi & Integritas Dokumen")
+    subs = parser.add_subparsers(dest="command", required=True)
+
+    def auth_sub(name: str, help_text: str, *aliases: str) -> argparse.ArgumentParser:
+        s = subs.add_parser(name, aliases=list(aliases), help=help_text)
+        s.add_argument("-u", "--user", default=None, help="Username pegawai")
+        s.add_argument("-p", "--password", default=None, help="Sandi pegawai")
+        return s
+
+    lg = subs.add_parser("login", help="Login pegawai dengan sandi (contoh: ./docseal login admin)")
+    lg.add_argument("username", help="Username pegawai (admin / operator / staf / auditor)")
+    lg.add_argument("-p", "--password", default=None, help="Sandi (kosongkan agar ditanya interaktif)")
+    subs.add_parser("logout", aliases=["exit"], help="Keluar dari sesi CLI aktif (contoh: ./docseal exit)")
+    subs.add_parser("list", aliases=["ls"], help="Lihat daftar semua dokumen")
+    subs.add_parser("pending", help="Lihat daftar dokumen yang menunggu persetujuan (PENDING)")
+    rst = subs.add_parser("reset", help="Reset database & arsip percobaan kembali ke ID 1")
+    rst.add_argument("-y", "--yes", action="store_true", help="Langsung reset tanpa konfirmasi")
+
+    for name, desc in (("approve", "Setujui pengajuan dokumen Staf (contoh: ./docseal approve 5 atau nama)"), ("reject", "Tolak pengajuan dokumen Staf (contoh: ./docseal reject 6 atau nama)")):
+        ap = auth_sub(name, desc)
+        ap.add_argument("pos_id", nargs="?", default=None)
+        ap.add_argument("-i", "--id", default=None)
+
+    gen = subs.add_parser("generate", aliases=["gen", "make-dummy"], help="Generate dokumen PDF paragraf otomatis")
+    gen.add_argument("pos_name", nargs="?", default=None)
+    gen.add_argument("-n", "--name", default=None)
+    gen.add_argument("-i", "--isi", dest="content", default=None)
+
+    up = auth_sub("upload", "Unggah dokumen (contoh: ./docseal upload Surat_01)")
+    up.add_argument("pos_file", nargs="?", default=None)
+    up.add_argument("pos_name", nargs="?", default=None)
+    up.add_argument("-f", "--file", default=None)
+    up.add_argument("-n", "--name", default=None)
+
+    ver = auth_sub("verify", "Verifikasi keaslian (contoh: ./docseal verify 1 Surat_01)")
+    ver.add_argument("pos_id", nargs="?", default=None)
+    ver.add_argument("pos_file", nargs="?", default=None)
+    ver.add_argument("-i", "--id", default=None)
+    ver.add_argument("-f", "--file", default=None)
+    ver.add_argument("--cert", action="store_true", help="Cetak Berita Acara PDF")
+
+    for name, desc in (("scan", "Pindai keutuhan seluruh arsip"), ("logs", "Lihat 20 Audit Trail terbaru"), ("users", "Lihat daftar pegawai")):
+        auth_sub(name, desc)
+
+    enc = auth_sub("encrypt", "Enkripsi dokumen ke .seal (contoh: ./docseal encrypt 1 Kunci123)")
+    enc.add_argument("pos_id", nargs="?", default=None)
+    enc.add_argument("pos_key", nargs="?", default=None)
+    enc.add_argument("-i", "--id", default=None)
+    enc.add_argument("-k", "--key", default=None)
+
+    dec = auth_sub("decrypt", "Dekripsi .seal ke PDF (contoh: ./docseal decrypt 1 Kunci123)")
+    dec.add_argument("pos_target", nargs="?", default=None)
+    dec.add_argument("pos_key", nargs="?", default=None)
+    dec.add_argument("-f", "--file", default=None)
+    dec.add_argument("-i", "--id", type=int, default=None)
+    dec.add_argument("-k", "--key", default=None)
+    dec.add_argument("-o", "--output", default=None)
+
+    au = auth_sub("add-user", "Tambah pegawai baru (contoh: ./docseal add-user budi pass123 staf)")
+    au.add_argument("pos_new_user", nargs="?", default=None)
+    au.add_argument("pos_new_pass", nargs="?", default=None)
+    au.add_argument("pos_role", nargs="?", choices=tuple(ROLE_PERMISSIONS), default=None)
+    au.add_argument("-n", "--new-user", default=None)
+    au.add_argument("-w", "--new-pass", default=None)
+    au.add_argument("-r", "--role", choices=tuple(ROLE_PERMISSIONS), default=None)
+
+    for name, desc, alias in (("export", "Ekspor Audit Trail ke CSV", ("export-logs",)), ("backup", "Buat backup sistem .zip", ())):
+        s = auth_sub(name, desc, *alias)
+        s.add_argument("pos_output", nargs="?", default=None)
+        s.add_argument("-o", "--output", default=None)
+
+    cp = auth_sub("passwd", "Ganti sandi sendiri", "change-password")
+    cp.add_argument("pos_new_pass", nargs="?", default=None)
+    cp.add_argument("-w", "--new-pass", default=None)
+    return parser
+
+
+def _cmd_login(a: argparse.Namespace) -> None:
+    if not (user := authenticate_user(a.username, _ask_pwd(a.password))):
+        sys.exit("[-] Login gagal! Username atau sandi salah (atau akun terkunci).")
+    _save_session(user["username"])
+    print(f"[+] Login berhasil: {user['username']} (Role: {user['role'].upper()})")
+
+
+def _cmd_logout(_: argparse.Namespace) -> None:
+    if not (saved := _load_session()):
+        return print("[=] Tidak ada sesi CLI yang aktif.")
     with db_session() as conn:
-        rows = conn.execute(
-            """
-            SELECT d.doc_id, d.doc_name, d.version, d.sha256_hash, d.is_encrypted, u.username, d.created_at
-            FROM documents d JOIN users u ON d.uploaded_by = u.user_id ORDER BY d.doc_id ASC
-            """
-        ).fetchall()
+        if row := conn.execute("SELECT user_id FROM users WHERE username = ?", (saved,)).fetchone():
+            log_action(row["user_id"], "LOGOUT", "SUCCESS", details=f"User '{saved}' logout dari sesi CLI")
+    SESSION_FILE.unlink(missing_ok=True)
+    print(f"[+] Sesi '{saved}' berhasil diakhiri.")
 
+
+def _cmd_reset(a: argparse.Namespace) -> None:
+    if not a.yes and input("Yakin reset seluruh database & file percobaan ke awal (ID mulai dari 1)? [y/N]: ").strip().lower() != "y":
+        return print("[=] Reset dibatalkan.")
+    for f in (*DUMMY_DIR.glob("*.pdf"), *ENCRYPTED_DIR.glob("*.seal"), *DATA_DIR.glob("*.csv"), *DATA_DIR.glob("*.zip"), DB_PATH, SESSION_FILE):
+        f.unlink(missing_ok=True)
+    seed_database()
+    print("[+] Sistem berhasil di-reset bersih! Dokumen baru akan dimulai dari ID: 1.")
+
+
+def _handle_list(_: argparse.Namespace, only_pending: bool = False) -> None:
+    sql = (
+        "SELECT d.*, u.username, ap.username AS approver FROM documents d "
+        "JOIN users u ON d.uploaded_by = u.user_id LEFT JOIN users ap ON d.approved_by = ap.user_id "
+        "WHERE (? = 0 OR d.approval_status = 'PENDING') ORDER BY d.doc_id ASC"
+    )
+    with db_session() as conn:
+        rows = conn.execute(sql, (1 if only_pending else 0,)).fetchall()
     if not rows:
-        print("[=] Belum ada dokumen yang terdaftar di database.")
-        return
-
-    print("\n=== DAFTAR DOKUMEN DOCSEAL ===")
+        return print("[=] Tidak ada dokumen berstatus PENDING." if only_pending else "[=] Belum ada dokumen yang terdaftar di database.")
+    print("\n=== ANTREAN APPROVAL DOKUMEN (PENDING) ===" if only_pending else "\n=== DAFTAR DOKUMEN DOCSEAL ===")
     for r in rows:
-        badge = "[ENCRYPTED]" if r["is_encrypted"] else "[PLAIN]"
+        appr_note = f" | Reviewer: {r['approver']}" if r["approver"] else ""
         print(
-            f"ID: {r['doc_id']} | {r['doc_name']} (v{r['version']}) {badge}\n"
+            f"ID: {r['doc_id']} | {r['doc_name']} (v{r['version']}) [{r['approval_status']}] [{'ENCRYPTED' if r['is_encrypted'] else 'PLAIN'}]\n"
             f"    SHA-256 : {r['sha256_hash']}\n"
-            f"    Uploader: {r['username']} pada {r['created_at']}\n"
+            f"    Uploader: {r['username']} pada {r['created_at']}{appr_note}\n"
         )
 
 
-def cmd_logs(username: str, password: str | None) -> None:
-    """Menampilkan 20 riwayat Audit Trail terbaru khusus Admin dan Auditor."""
-    require_auth_and_perm(username, password, "VIEW_LOGS")
+def _handle_logs(a: argparse.Namespace) -> None:
+    require_auth_and_perm(a.user, a.password, "VIEW_LOGS")
     with db_session() as conn:
-        rows = conn.execute(
-            """
-            SELECT a.log_id, COALESCE(u.username, 'UNKNOWN') AS actor, a.action,
-                   a.doc_id, a.status_result, a.details, a.timestamp
-            FROM audit_logs a LEFT JOIN users u ON a.user_id = u.user_id
-            ORDER BY a.log_id DESC LIMIT 20
-            """
-        ).fetchall()
-
+        rows = conn.execute("SELECT a.*, COALESCE(u.username, 'UNKNOWN') AS actor FROM audit_logs a LEFT JOIN users u ON a.user_id = u.user_id ORDER BY a.log_id DESC LIMIT 20").fetchall()
     print("\n=== RIWAYAT AUDIT TRAIL (20 TERBARU) ===")
     for r in rows:
-        doc_info = f"DocID:{r['doc_id']}" if r["doc_id"] else "-"
-        print(f"[{r['timestamp']}] #{r['log_id']} | User: {r['actor']} | Aksi: {r['action']} ({doc_info}) -> {r['status_result']}")
+        doc_tag = f"DocID:{r['doc_id']}" if r["doc_id"] else "-"
+        print(f"[{r['timestamp']}] #{r['log_id']} | {r['actor']} | {r['action']} ({doc_tag}) -> {r['status_result']}")
         if r["details"]:
             print(f"    Detail: {r['details']}")
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    """Menyusun definisi sub-command CLI DocSeal secara ringkas."""
-    parser = argparse.ArgumentParser(description="DocSeal CLI - Sistem Proteksi & Integritas Dokumen")
-    subs = parser.add_subparsers(dest="command", required=True)
-
-    def auth_sub(name: str, help_text: str) -> argparse.ArgumentParser:
-        sub = subs.add_parser(name, help=help_text)
-        sub.add_argument("-u", "--user", required=True, help="Username")
-        sub.add_argument("-p", "--password", default=None, help="Password (default: <user>123)")
-        return sub
-
-    subs.add_parser("list", help="Lihat daftar semua dokumen di database")
-
-    up = auth_sub("upload", "Unggah dan daftarkan dokumen baru/revisi")
-    up.add_argument("-f", "--file", required=True, help="Path ke file dokumen")
-    up.add_argument("-n", "--name", default=None, help="Nama entitas dokumen (default: nama file)")
-
-    ver = auth_sub("verify", "Verifikasi keaslian file terhadap hash database")
-    ver.add_argument("-i", "--id", type=int, required=True, help="ID Dokumen (doc_id)")
-    ver.add_argument("-f", "--file", required=True, help="Path file fisik yang ingin diuji")
-    ver.add_argument("--cert", action="store_true", help="Sekaligus cetak Berita Acara Verifikasi (PDF)")
-
-    enc = auth_sub("encrypt", "Enkripsi dokumen menjadi file .seal (AES-256-GCM)")
-    enc.add_argument("-i", "--id", type=int, required=True, help="ID Dokumen (doc_id)")
-    enc.add_argument("-k", "--key", required=True, help="Passphrase kunci enkripsi AES-256")
-
-    dec = auth_sub("decrypt", "Dekripsi file .seal kembali ke PDF asli")
-    dec.add_argument("-f", "--file", required=True, help="Path ke file .seal")
-    dec.add_argument("-o", "--output", default=None, help="Path output PDF (default: data/dummy_docs/Decrypted_<nama>.pdf)")
-    dec.add_argument("-k", "--key", required=True, help="Passphrase kunci dekripsi AES-256")
-    dec.add_argument("-i", "--id", type=int, default=None, help="ID Dokumen (opsional)")
-
-    auth_sub("logs", "Tampilkan catatan Audit Trail")
-    auth_sub("users", "Lihat daftar pengguna (Khusus Admin)")
-    auth_sub("scan", "Pindai keutuhan seluruh arsip dokumen terdaftar (Batch Scan)")
-
-    au = auth_sub("add-user", "Tambah pengguna baru (Khusus Admin)")
-    au.add_argument("-n", "--new-user", required=True, help="Username akun baru")
-    au.add_argument("-w", "--new-pass", required=True, help="Password akun baru")
-    au.add_argument("-r", "--role", required=True, choices=tuple(ROLE_PERMISSIONS), help="Role akun baru")
-
-    el = auth_sub("export-logs", "Ekspor laporan Audit Trail ke file CSV (Khusus Admin/Auditor)")
-    el.add_argument("-o", "--output", default="data/DocSeal_Audit_Trail.csv", help="Path file CSV output")
-
-    cp = auth_sub("change-password", "Ganti password akun pengguna")
-    cp.add_argument("-w", "--new-pass", required=True, help="Password baru (minimal 4 karakter)")
-
-    bk = auth_sub("backup", "Buat paket backup sistem .zip (Khusus Admin)")
-    bk.add_argument("-o", "--output", default="data/DocSeal_System_Backup.zip", help="Path file .zip backup")
-
-    md = subs.add_parser("make-dummy", help="Buat file PDF dummy dengan nama dan isi kustom")
-    md.add_argument("-n", "--name", help="Nama file dokumen")
-    md.add_argument("-i", "--isi", dest="content", help="Isi teks di dalam PDF")
-
-    return parser
-
-
-def _handle_upload(a: argparse.Namespace) -> None:
-    user = require_auth_and_perm(a.user, a.password, "UPLOAD")
-    doc_name = a.name or Path(a.file).stem.replace("_Revisi", "").replace("_Copy", "")
-    res = register_document(a.file, doc_name, user["user_id"])
-    print(f"[{res['status']}] {res['message']}\nSHA-256: {res['sha256']}")
-
-
 def _handle_verify(a: argparse.Namespace) -> None:
-    user = require_auth_and_perm(a.user, a.password, "VERIFY")
-    res = verify_document_integrity(a.id, a.file, user["user_id"])
-    print(
-        f"\n=== HASIL VERIFIKASI INTEGRITAS ===\n"
-        f"Dokumen       : {res['doc_name']} (v{res['version']})\n"
-        f"Status        : {res['status']}\n"
-        f"Hash Database : {res['expected_hash']}\n"
-        f"Hash File Ini : {res['current_hash']}"
+    u = require_auth_and_perm(a.user, a.password, "VERIFY")
+    res = verify_document_integrity(
+        _resolve_doc_id(a.id if a.id is not None else a.pos_id),
+        _find_pdf(_req(a.file or a.pos_file, "Masukkan nama/path file uji!")),
+        u["user_id"],
     )
+    print(f"\n=== HASIL VERIFIKASI INTEGRITAS ===\nDokumen       : {res['doc_name']} (v{res['version']})\nStatus        : {res['status']}\nHash Database : {res['expected_hash']}\nHash File Ini : {res['current_hash']}")
     if a.cert:
-        cert = create_verification_certificate_pdf(
-            res, inspector_username=user["username"], inspector_role=user["role"], actor_user_id=user["user_id"]
-        )
-        print(f"[+] Berita Acara Verifikasi PDF diterbitkan: {cert}")
-
-
-def _handle_encrypt(a: argparse.Namespace) -> None:
-    user = require_auth_and_perm(a.user, a.password, "ENCRYPT")
-    res = encrypt_document(a.id, a.key, user["user_id"])
-    print(f"[+] {res['message']} -> {res['encrypted_file']}")
+        print(f"[+] Berita Acara Verifikasi PDF diterbitkan: {create_verification_certificate_pdf(res, u['username'], u['role'], u['user_id'])}")
 
 
 def _handle_decrypt(a: argparse.Namespace) -> None:
-    user = require_auth_and_perm(a.user, a.password, "DECRYPT")
-    out = a.output or f"data/dummy_docs/Decrypted_{Path(a.file).stem}.pdf"
-    res = decrypt_document(a.file, a.key, out, user["user_id"], doc_id=a.id)
-    print(f"[+] {res['message']}")
-
-
-def _handle_add_user(a: argparse.Namespace) -> None:
-    admin = require_auth_and_perm(a.user, a.password, "MANAGE_USERS")
-    res = create_user(a.new_user, a.new_pass, a.role, admin["user_id"])
-    print(f"[+] {res['message']} (ID: {res['user_id']})")
-
-
-def _handle_users(a: argparse.Namespace) -> None:
-    require_auth_and_perm(a.user, a.password, "MANAGE_USERS")
-    print("\n=== DAFTAR AKUN PENGGUNA DOCSEAL ===")
-    for u in list_users():
-        print(f"ID: {u['user_id']} | Username: {u['username']} | Role: {u['role'].upper()} | Dibuat: {u['created_at']}")
-
-
-def _handle_scan(a: argparse.Namespace) -> None:
-    user = require_auth_and_perm(a.user, a.password, "VERIFY")
-    res = scan_all_documents_integrity(user["user_id"])
-    print(
-        f"\n=== HASIL BATCH INTEGRITY SCAN ({res['overall_status']}) ===\n"
-        f"Total: {res['total']} | Valid: {res['valid_count']} | Modified: {res['modified_count']} | Missing: {res['missing_count']}"
-    )
-    for item in res["results"]:
-        print(f"  - [ID:{item['doc_id']}] {item['doc_name']} (v{item['version']}) -> {item['status']}")
-
-
-def _handle_export_logs(a: argparse.Namespace) -> None:
-    user = require_auth_and_perm(a.user, a.password, "VIEW_LOGS")
-    export_audit_logs_csv(user["user_id"], output_path=a.output)
-    print(f"[+] Laporan Audit Trail berhasil diekspor ke: {a.output}")
-
-
-def _handle_change_password(a: argparse.Namespace) -> None:
-    old_pwd = a.password if a.password is not None else f"{a.user}123"
-    if not (user := authenticate_user(a.user, old_pwd)):
-        print("[-] Autentikasi Gagal: Username atau password lama salah!")
-        sys.exit(1)
-    res = change_password(user["user_id"], old_pwd, a.new_pass)
-    print(f"[+] {res['message']}")
-
-
-def _handle_backup(a: argparse.Namespace) -> None:
-    admin = require_auth_and_perm(a.user, a.password, "MANAGE_USERS")
-    create_system_backup_zip(admin["user_id"], output_path=a.output)
-    print(f"[+] Paket backup sistem berhasil disimpan di: {a.output}")
+    u = require_auth_and_perm(a.user, a.password, "DECRYPT")
+    target = _req(a.file or a.pos_target, "Masukkan ID dokumen atau file .seal!")
+    key = _req(a.key or a.pos_key, "Masukkan passphrase dekripsi!")
+    doc_id = a.id
+    if str(target).isdigit() and not a.file:
+        doc_id = int(target)
+        with db_session() as conn:
+            doc = _req(conn.execute("SELECT file_path, version FROM documents WHERE doc_id = ?", (doc_id,)).fetchone(), f"Dokumen ID {doc_id} tidak ditemukan.")
+        seal_path = ENCRYPTED_DIR / f"{Path(doc['file_path']).stem}_v{doc['version']}.seal"
+    else:
+        p = Path(target)
+        seal_path = next((c for c in (p, ENCRYPTED_DIR / p.name, ENCRYPTED_DIR / f"{p.stem}.seal") if c.is_file()), p)
+    out = a.output or str(DUMMY_DIR / f"Decrypted_{seal_path.stem}.pdf")
+    print(f"[+] {decrypt_document(seal_path, key, out, u['user_id'], doc_id=doc_id)['message']}")
 
 
 def main() -> None:
-    args = _build_parser().parse_args()
+    a = _build_parser().parse_args()
+    cmd = {"exit": "logout", "ls": "list", "gen": "generate", "make-dummy": "generate", "export-logs": "export", "change-password": "passwd"}.get(a.command, a.command)
     handlers: dict[str, Callable[[argparse.Namespace], None]] = {
-        "list": lambda _: cmd_list(),
-        "upload": _handle_upload,
+        "login": _cmd_login,
+        "logout": _cmd_logout,
+        "reset": _cmd_reset,
+        "list": _handle_list,
+        "pending": lambda x: _handle_list(x, only_pending=True),
+        "approve": lambda x: (
+            u := require_auth_and_perm(x.user, x.password, "APPROVE"),
+            print(f"[+] {review_document(_resolve_doc_id(x.id if x.id is not None else x.pos_id, pending_only=True), True, u['user_id'])['message']}"),
+        ),
+        "reject": lambda x: (
+            u := require_auth_and_perm(x.user, x.password, "APPROVE"),
+            print(f"[!] {review_document(_resolve_doc_id(x.id if x.id is not None else x.pos_id, pending_only=True), False, u['user_id'])['message']}"),
+        ),
+        "logs": _handle_logs,
         "verify": _handle_verify,
-        "encrypt": _handle_encrypt,
         "decrypt": _handle_decrypt,
-        "logs": lambda a: cmd_logs(a.user, a.password),
-        "add-user": _handle_add_user,
-        "users": _handle_users,
-        "scan": _handle_scan,
-        "export-logs": _handle_export_logs,
-        "change-password": _handle_change_password,
-        "backup": _handle_backup,
-        "make-dummy": lambda a: create_custom_pdf(a.name, a.content) if (a.name and a.content) else interactive_prompt(),
+        "generate": lambda x: create_custom_pdf(x.name or x.pos_name or "Dokumen_Baru", x.content) if x.content else interactive_prompt(x.name or x.pos_name),
+        "upload": lambda x: (
+            u := require_auth_and_perm(x.user, x.password, "UPLOAD"),
+            f := _find_pdf(_req(x.file or x.pos_file, "Masukkan nama/path file PDF!")),
+            r := register_document(f, x.name or x.pos_name or f.stem.replace("_Revisi", "").replace("_Copy", ""), u["user_id"]),
+            print(f"[{r['status']}] {r['message']}\nSHA-256: {r['sha256']}"),
+        ),
+        "scan": lambda x: (
+            r := scan_all_documents_integrity(require_auth_and_perm(x.user, x.password, "VERIFY")["user_id"]),
+            print(f"\n=== BATCH SCAN ({r['overall_status']}) ===\nTotal: {r['total']} | Valid: {r['valid_count']} | Modified: {r['modified_count']} | Missing: {r['missing_count']}"),
+            [print(f"  - [ID:{i['doc_id']}] {i['doc_name']} (v{i['version']}) -> {i['status']}") for i in r["results"]],
+        ),
+        "users": lambda x: (
+            require_auth_and_perm(x.user, x.password, "MANAGE_USERS"),
+            print("\n=== DAFTAR AKUN PENGGUNA DOCSEAL ==="),
+            [print(f"ID: {u['user_id']} | {u['username']} | Role: {u['role'].upper()} | Dibuat: {u['created_at']}") for u in list_users()],
+        ),
+        "encrypt": lambda x: (
+            u := require_auth_and_perm(x.user, x.password, "ENCRYPT"),
+            r := encrypt_document(_resolve_doc_id(x.id if x.id is not None else x.pos_id), _req(x.key or x.pos_key, "Masukkan passphrase!"), u["user_id"]),
+            print(f"[+] {r['message']} -> {r['encrypted_file']}"),
+        ),
+        "add-user": lambda x: (
+            r := create_user(_req(x.new_user or x.pos_new_user, "Masukkan username!"), _req(x.new_pass or x.pos_new_pass, "Masukkan sandi!"), _req(x.role or x.pos_role, "Masukkan role!"), require_auth_and_perm(x.user, x.password, "MANAGE_USERS")["user_id"]),
+            print(f"[+] {r['message']} (ID: {r['user_id']})"),
+        ),
+        "export": lambda x: (out := x.output or x.pos_output or "data/DocSeal_Audit_Trail.csv", export_audit_logs_csv(require_auth_and_perm(x.user, x.password, "VIEW_LOGS")["user_id"], output_path=out), print(f"[+] Laporan Audit Trail diekspor ke: {out}")),
+        "backup": lambda x: (out := x.output or x.pos_output or "data/DocSeal_System_Backup.zip", create_system_backup_zip(require_auth_and_perm(x.user, x.password, "MANAGE_USERS")["user_id"], output_path=out), print(f"[+] Paket backup disimpan di: {out}")),
+        "passwd": lambda x: (
+            u := require_auth_and_perm(x.user, x.password),
+            old_p := _ask_pwd(x.password, "Masukkan sandi lama: "),
+            new_p := _ask_pwd(x.new_pass or x.pos_new_pass, "Masukkan sandi baru: "),
+            print(f"[+] {change_password(u['user_id'], old_p, new_p)['message']}"),
+        ),
     }
 
     try:
-        handlers[args.command](args)
+        handlers[cmd](a)
     except (ValueError, FileNotFoundError, sqlite3.Error, InvalidTag) as exc:
-        print(f"[-] Error: {exc}")
-        sys.exit(1)
+        sys.exit(f"[-] Error: {exc}")
 
 
 if __name__ == "__main__":

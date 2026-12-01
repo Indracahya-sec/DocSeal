@@ -7,9 +7,9 @@ from src.core.audit import log_action
 from src.database.connection import db_session
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
-    "admin": {"UPLOAD", "VERIFY", "ENCRYPT", "DECRYPT", "VIEW_LOGS", "MANAGE_USERS"},
-    "operator": {"UPLOAD", "VERIFY", "ENCRYPT", "DECRYPT"},
-    "staf": {"VERIFY"},
+    "admin": {"UPLOAD", "APPROVE", "VERIFY", "ENCRYPT", "DECRYPT", "VIEW_LOGS", "MANAGE_USERS"},
+    "operator": {"UPLOAD", "APPROVE", "VERIFY", "ENCRYPT", "DECRYPT"},
+    "staf": {"UPLOAD", "VERIFY"},
     "auditor": {"VERIFY", "VIEW_LOGS"},
 }
 

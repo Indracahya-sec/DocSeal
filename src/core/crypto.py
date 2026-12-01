@@ -39,6 +39,8 @@ def encrypt_document(doc_id: int, passphrase: str, user_id: int) -> dict[str, An
     with db_session() as conn:
         if not (doc := conn.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()):
             raise ValueError(f"Dokumen ID {doc_id} tidak ditemukan.")
+        if doc["approval_status"] != "APPROVED":
+            raise ValueError(f"Dokumen ID {doc_id} berstatus {doc['approval_status']} (wajib APPROVED sebelum dienkripsi).")
 
         source_path = Path(doc["file_path"])
         if not source_path.exists():

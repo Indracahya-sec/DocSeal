@@ -30,14 +30,11 @@ from src.config import (
     ensure_directories,
     resolve_safe_path,
 )
-from src.core.audit import (
-    create_system_backup_zip,
-    export_audit_logs_csv,
-    log_action,
-)
+from src.core.audit import create_system_backup_zip, export_audit_logs_csv, log_action
 from src.core.crypto import decrypt_document, encrypt_document
 from src.core.hasher import (
     register_document,
+    review_document,
     scan_all_documents_integrity,
     validate_pdf_stream,
     verify_document_integrity,
@@ -51,10 +48,7 @@ from src.core.rbac import (
     list_users,
 )
 from src.database.connection import db_session
-from tests.generate_dummy import (
-    create_custom_pdf,
-    create_verification_certificate_pdf,
-)
+from tests.generate_dummy import create_custom_pdf, create_verification_certificate_pdf
 
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
@@ -65,8 +59,23 @@ app.config.update(
 )
 
 
+def _flash_redirect(msg: str, category: str = "danger") -> Any:
+    """Menampilkan pesan flash dan mengarahkan ulang ke dashboard."""
+    flash(msg, category)
+    return redirect(url_for("dashboard"))
+
+
+def _attachment_response(data: bytes | str, mimetype: str, filename: str) -> Response:
+    """Membuat HTTP Response unduhan lampiran."""
+    return Response(
+        data,
+        mimetype=mimetype,
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
 def login_required(f: Callable[..., Any]) -> Callable[..., Any]:
-    """Decorator untuk memastikan sesi pengguna sudah terautentikasi."""
+    """Memastikan sesi pengguna sudah terautentikasi."""
     @wraps(f)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         return f(*args, **kwargs) if "user_id" in session else redirect(url_for("login"))
@@ -74,7 +83,7 @@ def login_required(f: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def require_perm(*perms: str, action: str, denied_msg: str) -> Callable[..., Any]:
-    """Decorator pembatas izin RBAC dan pencatat pelanggaran akses (ACCESS_DENIED)."""
+    """Membatasi izin RBAC dan mencatat pelanggaran akses (ACCESS_DENIED)."""
     def decorator(f: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(f)
         @login_required
@@ -87,8 +96,7 @@ def require_perm(*perms: str, action: str, denied_msg: str) -> Callable[..., Any
                     doc_id=kwargs.get("doc_id"),
                     details=f"Role '{session['role']}' mencoba aksi '{action}' tanpa izin",
                 )
-                flash(f"Akses Ditolak: {denied_msg}", "danger")
-                return redirect(url_for("dashboard"))
+                return _flash_redirect(f"Akses Ditolak: {denied_msg}")
             return f(*args, **kwargs)
         return wrapper
     return decorator
@@ -96,7 +104,7 @@ def require_perm(*perms: str, action: str, denied_msg: str) -> Callable[..., Any
 
 @contextmanager
 def _saved_temp_upload(file_storage: FileStorage, prefix: str) -> Iterator[Path]:
-    """Memvalidasi header PDF & ukuran file, menyimpan sementara di data/, dan menghapusnya otomatis."""
+    """Memvalidasi PDF & ukuran file, menyimpan sementara di data/, lalu menghapusnya."""
     ensure_directories()
     validate_pdf_stream(file_storage.stream, max_size=MAX_FILE_SIZE)
     clean_name = secure_filename(Path(file_storage.filename or "dokumen.pdf").name) or "dokumen.pdf"
@@ -108,60 +116,50 @@ def _saved_temp_upload(file_storage: FileStorage, prefix: str) -> Iterator[Path]
         temp_path.unlink(missing_ok=True)
 
 
-def get_dashboard_data(role: str) -> tuple[list[Any], list[Any], list[dict[str, Any]]]:
-    """Mengambil daftar dokumen, audit log, dan daftar pengguna sesuai hak akses role."""
+def _render_dashboard(verify_result: Any = None, scan_result: Any = None) -> str:
+    """Merender halaman dashboard dengan data dokumen, log, dan pengguna sesuai role."""
+    role = session["role"]
     with db_session() as conn:
         docs = conn.execute(
-            """
-            SELECT d.*, u.username AS uploader
-            FROM documents d
-            JOIN users u ON d.uploaded_by = u.user_id
-            ORDER BY d.doc_id DESC
-            """
+            "SELECT d.*, u.username AS uploader, ap.username AS approver FROM documents d "
+            "JOIN users u ON d.uploaded_by = u.user_id "
+            "LEFT JOIN users ap ON d.approved_by = ap.user_id ORDER BY d.doc_id DESC"
         ).fetchall()
         logs = (
             conn.execute(
-                """
-                SELECT a.*, COALESCE(u.username, 'UNKNOWN') AS actor
-                FROM audit_logs a
-                LEFT JOIN users u ON a.user_id = u.user_id
-                ORDER BY a.log_id DESC LIMIT 30
-                """
+                "SELECT a.*, COALESCE(u.username, 'UNKNOWN') AS actor FROM audit_logs a "
+                "LEFT JOIN users u ON a.user_id = u.user_id ORDER BY a.log_id DESC LIMIT 30"
             ).fetchall()
             if has_permission(role, "VIEW_LOGS")
             else []
         )
     users = list_users() if has_permission(role, "MANAGE_USERS") else []
-    return docs, logs, users
-
-
-def _render_dashboard(**extra: Any) -> str:
-    docs, logs, users = get_dashboard_data(session["role"])
     return render_template(
         "dashboard.html",
         docs=docs,
         logs=logs,
         users=users,
-        verify_result=extra.get("verify_result"),
-        scan_result=extra.get("scan_result"),
+        verify_result=verify_result,
+        scan_result=scan_result,
     )
 
 
 def _resolve_encrypted_seal(doc_id: int, unencrypted_msg: str) -> tuple[Any, Path] | None:
-    """Mengambil metadata dokumen terenkripsi beserta lokasi fisik file .seal yang tervalidasi."""
+    """Mengambil metadata dokumen terenkripsi beserta lokasi fisik file .seal."""
     with db_session() as conn:
         doc = conn.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
-
     if not doc or not doc["is_encrypted"]:
         flash(unencrypted_msg, "warning")
         return None
 
-    seal_name = f"{Path(doc['file_path']).stem}_v{doc['version']}.seal"
-    seal_path = resolve_safe_path(seal_name, target_dir=ENCRYPTED_DIR, root_dir=DATA_DIR)
+    seal_path = resolve_safe_path(
+        f"{Path(doc['file_path']).stem}_v{doc['version']}.seal",
+        target_dir=ENCRYPTED_DIR,
+        root_dir=DATA_DIR,
+    )
     if not seal_path.exists():
         flash("File fisik .seal tidak ditemukan di server lokal.", "danger")
         return None
-
     return doc, seal_path
 
 
@@ -175,12 +173,10 @@ def login() -> Any:
             flash(f"Selamat datang, {user['username']} (Role: {user['role'].upper()})", "success")
             return redirect(url_for("dashboard"))
 
-        msg, category = (
-            ("Akun dikunci sementara (Brute-Force Protection): Terlalu banyak percobaan login gagal beruntun!", "warning")
-            if is_account_locked(username)
-            else ("Login gagal! Username atau password salah.", "danger")
-        )
-        flash(msg, category)
+        if is_account_locked(username):
+            flash("Akun dikunci sementara (Brute-Force Protection): Terlalu banyak percobaan login gagal beruntun!", "warning")
+        else:
+            flash("Login gagal! Username atau password salah.", "danger")
     return render_template("login.html")
 
 
@@ -204,33 +200,27 @@ def generate_dummy_route() -> Any:
     doc_name = request.form.get("doc_name", "").strip()
     content = request.form.get("content", "").strip()
     mode = request.form.get("mode", "save_only")
-
     if not (doc_name and content):
-        flash("Nama dokumen dan isi teks dokumen wajib diisi!", "warning")
-        return redirect(url_for("dashboard"))
+        return _flash_redirect("Nama dokumen dan isi teks dokumen wajib diisi!", "warning")
 
     try:
         pdf_path = create_custom_pdf(filename=doc_name, content=content, output_dir=DUMMY_DIR)
     except ValueError as exc:
-        flash(f"Gagal membuat PDF dummy: {exc}", "danger")
-        return redirect(url_for("dashboard"))
+        return _flash_redirect(f"Gagal membuat PDF dummy: {exc}")
 
     log_action(session["user_id"], "GENERATE_DUMMY", "SUCCESS", details=f"Membuat berkas PDF dummy kustom: {pdf_path.name}")
-
     if mode == "download":
         return send_file(pdf_path, as_attachment=True, download_name=pdf_path.name)
-
     if mode == "register":
         entity = Path(pdf_path.name).stem or "Dokumen_Dummy"
         res = register_document(pdf_path, entity, session["user_id"])
         if res["status"] == "DUPLICATE":
-            flash(f"[DUPLIKAT DITOLAK] {res['message']}", "danger")
-        else:
-            flash(f"[DUMMY + {res['status']}] PDF '{pdf_path.name}' berhasil dibuat & terdaftar sebagai {entity} (v{res['version']})", "success")
-        return redirect(url_for("dashboard"))
-
-    flash(f"[PDF DUMMY DIBUAT] Tersimpan di data/dummy_docs/{pdf_path.name}", "success")
-    return redirect(url_for("dashboard"))
+            return _flash_redirect(f"[DUPLIKAT DITOLAK] {res['message']}")
+        return _flash_redirect(
+            f"[DUMMY + {res['status']}] PDF '{pdf_path.name}' berhasil dibuat & terdaftar sebagai {entity} (v{res['version']})",
+            "success",
+        )
+    return _flash_redirect(f"[PDF DUMMY DIBUAT] Tersimpan di data/dummy_docs/{pdf_path.name}", "success")
 
 
 @app.route("/upload", methods=["POST"])
@@ -238,28 +228,35 @@ def generate_dummy_route() -> Any:
 def upload() -> Any:
     doc_name = request.form.get("doc_name", "").strip()
     uploaded = request.files.get("file")
-
     if not (doc_name and uploaded and uploaded.filename):
-        flash("Nama dokumen dan berkas wajib diisi!", "warning")
-        return redirect(url_for("dashboard"))
+        return _flash_redirect("Nama dokumen dan berkas wajib diisi!", "warning")
 
     try:
         with _saved_temp_upload(uploaded, "temp_upload") as temp_upload:
             res = register_document(temp_upload, doc_name, session["user_id"])
             if res["status"] == "DUPLICATE":
-                flash(f"[DUPLIKAT DITOLAK] {res['message']}", "danger")
-            else:
-                ext = Path(secure_filename(Path(uploaded.filename).name)).suffix or ".pdf"
-                final_name = f"{secure_filename(Path(doc_name).name) or 'Dokumen'}_v{res['version']}{ext}"
-                final_path = resolve_safe_path(final_name, target_dir=DUMMY_DIR, root_dir=DATA_DIR)
-                temp_upload.replace(final_path)
-                with db_session() as conn:
-                    conn.execute("UPDATE documents SET file_path = ? WHERE doc_id = ?", (str(final_path), res["doc_id"]))
-                flash(f"[{res['status']}] {res['message']} | SHA-256: {res['sha256'][:16]}...", "success")
-    except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
-        flash(f"[VALIDASI KEAMANAN] {exc}", "danger")
+                return _flash_redirect(f"[DUPLIKAT DITOLAK] {res['message']}")
 
-    return redirect(url_for("dashboard"))
+            ext = Path(secure_filename(Path(uploaded.filename).name)).suffix or ".pdf"
+            final_name = f"{secure_filename(Path(doc_name).name) or 'Dokumen'}_v{res['version']}{ext}"
+            final_path = resolve_safe_path(final_name, target_dir=DUMMY_DIR, root_dir=DATA_DIR)
+            temp_upload.replace(final_path)
+            with db_session() as conn:
+                conn.execute("UPDATE documents SET file_path = ? WHERE doc_id = ?", (str(final_path), res["doc_id"]))
+            return _flash_redirect(f"[{res['status']}] {res['message']} | SHA-256: {res['sha256'][:16]}...", "success")
+    except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
+        return _flash_redirect(f"[VALIDASI KEAMANAN] {exc}")
+
+
+@app.route("/documents/<int:doc_id>/review", methods=["POST"])
+@require_perm("APPROVE", action="APPROVE", denied_msg="Hanya Admin dan Operator yang dapat menyetujui atau menolak dokumen.")
+def review_document_route(doc_id: int) -> Any:
+    approve = request.form.get("decision") == "approve"
+    try:
+        res = review_document(doc_id, approve=approve, reviewer_id=session["user_id"])
+        return _flash_redirect(f"[APPROVAL] {res['message']}", "success" if approve else "warning")
+    except (ValueError, sqlite3.Error) as exc:
+        return _flash_redirect(f"Gagal memproses persetujuan: {exc}")
 
 
 @app.route("/verify", methods=["POST"])
@@ -267,19 +264,14 @@ def upload() -> Any:
 def verify() -> Any:
     doc_id = request.form.get("doc_id", type=int)
     test_file = request.files.get("file")
-
     if not (doc_id and test_file and test_file.filename):
-        flash("Pilih dokumen acuan dan unggah berkas yang ingin diuji!", "warning")
-        return redirect(url_for("dashboard"))
+        return _flash_redirect("Pilih dokumen acuan dan unggah berkas yang ingin diuji!", "warning")
 
     try:
         with _saved_temp_upload(test_file, "temp_verify") as temp_path:
-            verify_res = verify_document_integrity(doc_id, temp_path, session["user_id"])
+            return _render_dashboard(verify_result=verify_document_integrity(doc_id, temp_path, session["user_id"]))
     except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
-        flash(f"[VALIDASI KEAMANAN] {exc}", "danger")
-        return redirect(url_for("dashboard"))
-
-    return _render_dashboard(verify_result=verify_res)
+        return _flash_redirect(f"[VALIDASI KEAMANAN] {exc}")
 
 
 @app.route("/verify/certificate", methods=["POST"])
@@ -287,16 +279,13 @@ def verify() -> Any:
 def download_verify_certificate_route() -> Any:
     doc_id = request.form.get("doc_id", type=int)
     current_hash = request.form.get("current_hash", "").strip().lower()
-
     if not (doc_id and len(current_hash) == 64 and all(c in "0123456789abcdef" for c in current_hash)):
-        flash("Data hasil verifikasi tidak valid untuk mencetak Berita Acara.", "warning")
-        return redirect(url_for("dashboard"))
+        return _flash_redirect("Data hasil verifikasi tidak valid untuk mencetak Berita Acara.", "warning")
 
     with db_session() as conn:
-        doc = conn.execute("SELECT doc_id, doc_name, version, sha256_hash FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
-    if not doc:
-        flash("Dokumen acuan tidak ditemukan di database.", "danger")
-        return redirect(url_for("dashboard"))
+        doc = conn.execute("SELECT doc_id, doc_name, version, sha256_hash, approval_status FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    if not doc or doc["approval_status"] != "APPROVED":
+        return _flash_redirect("Dokumen acuan tidak ditemukan atau belum disetujui (APPROVED).")
 
     is_valid = current_hash == doc["sha256_hash"]
     payload = {
@@ -316,11 +305,7 @@ def download_verify_certificate_route() -> Any:
             actor_user_id=session["user_id"],
             output_dir=Path(tmp),
         )
-        return Response(
-            cert_path.read_bytes(),
-            mimetype="application/pdf",
-            headers={"Content-Disposition": f"attachment; filename={cert_path.name}"},
-        )
+        return _attachment_response(cert_path.read_bytes(), "application/pdf", cert_path.name)
 
 
 @app.route("/scan", methods=["POST"])
@@ -332,11 +317,7 @@ def scan_all_route() -> str:
 @app.route("/logs/export-csv")
 @require_perm("VIEW_LOGS", action="EXPORT_LOGS", denied_msg="Hanya Admin dan Auditor yang dapat mengekspor laporan Audit Trail.")
 def export_logs_route() -> Response:
-    return Response(
-        export_audit_logs_csv(session["user_id"]),
-        mimetype="text/csv",
-        headers={"Content-Disposition": "attachment; filename=DocSeal_Audit_Trail.csv"},
-    )
+    return _attachment_response(export_audit_logs_csv(session["user_id"]), "text/csv", "DocSeal_Audit_Trail.csv")
 
 
 @app.route("/encrypt", methods=["POST"])
@@ -344,18 +325,14 @@ def export_logs_route() -> Response:
 def encrypt_route() -> Any:
     doc_id = request.form.get("doc_id", type=int)
     passphrase = request.form.get("passphrase", "")
-
     if not doc_id or len(passphrase) < 4:
-        flash("Masukkan passphrase minimal 4 karakter untuk enkripsi AES-256!", "warning")
-        return redirect(url_for("dashboard"))
+        return _flash_redirect("Masukkan passphrase minimal 4 karakter untuk enkripsi AES-256!", "warning")
 
     try:
         res = encrypt_document(doc_id, passphrase, session["user_id"])
-        flash(f"[AES-256-GCM] {res['message']}", "success")
+        return _flash_redirect(f"[AES-256-GCM] {res['message']}", "success")
     except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
-        flash(f"Gagal enkripsi: {exc}", "danger")
-
-    return redirect(url_for("dashboard"))
+        return _flash_redirect(f"Gagal enkripsi: {exc}")
 
 
 @app.route("/decrypt", methods=["POST"])
@@ -363,25 +340,23 @@ def encrypt_route() -> Any:
 def decrypt_route() -> Any:
     doc_id = request.form.get("doc_id", type=int)
     passphrase = request.form.get("passphrase", "")
-
     if not (doc_id and passphrase):
-        flash("Pilih dokumen terenkripsi dan masukkan passphrase dekripsi!", "warning")
-        return redirect(url_for("dashboard"))
-
+        return _flash_redirect("Pilih dokumen terenkripsi dan masukkan passphrase dekripsi!", "warning")
     if not (resolved := _resolve_encrypted_seal(doc_id, "Dokumen belum dienkripsi ke format .seal.")):
         return redirect(url_for("dashboard"))
 
     doc, seal_path = resolved
     ext = Path(doc["file_path"]).suffix or ".pdf"
-    decrypted_filename = f"Decrypted_{Path(doc['doc_name']).name}_v{doc['version']}{ext}"
-    output_path = resolve_safe_path(decrypted_filename, target_dir=DUMMY_DIR, root_dir=DATA_DIR)
-
+    output_path = resolve_safe_path(
+        f"Decrypted_{Path(doc['doc_name']).name}_v{doc['version']}{ext}",
+        target_dir=DUMMY_DIR,
+        root_dir=DATA_DIR,
+    )
     try:
         decrypt_document(seal_path, passphrase, output_path, session["user_id"], doc_id=doc_id)
         return send_file(output_path, as_attachment=True, download_name=output_path.name)
     except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
-        flash(f"[AES-256-GCM] {exc}", "danger")
-        return redirect(url_for("dashboard"))
+        return _flash_redirect(f"[AES-256-GCM] {exc}")
 
 
 @app.route("/users/create", methods=["POST"])
@@ -394,36 +369,32 @@ def create_user_route() -> Any:
             request.form.get("role", ""),
             session["user_id"],
         )
-        flash(f"[RBAC] {res['message']}", "success")
+        return _flash_redirect(f"[RBAC] {res['message']}", "success")
     except (ValueError, sqlite3.Error) as exc:
-        flash(f"Gagal membuat pengguna: {exc}", "danger")
-
-    return redirect(url_for("dashboard"))
+        return _flash_redirect(f"Gagal membuat pengguna: {exc}")
 
 
 @app.route("/users/change-password", methods=["POST"])
 @login_required
 def change_password_route() -> Any:
-    old_pass = request.form.get("old_password", "")
-    new_pass = request.form.get("new_password", "")
-
     try:
-        res = change_password(session["user_id"], old_pass, new_pass)
-        flash(f"[KEAMANAN AKUN] {res['message']}", "success")
+        res = change_password(
+            session["user_id"],
+            request.form.get("old_password", ""),
+            request.form.get("new_password", ""),
+        )
+        return _flash_redirect(f"[KEAMANAN AKUN] {res['message']}", "success")
     except (ValueError, sqlite3.Error) as exc:
-        flash(f"Gagal mengubah password: {exc}", "danger")
-
-    return redirect(url_for("dashboard"))
+        return _flash_redirect(f"Gagal mengubah password: {exc}")
 
 
 @app.route("/admin/backup")
 @require_perm("MANAGE_USERS", action="SYSTEM_BACKUP", denied_msg="Hanya Admin yang dapat mengunduh paket backup sistem.")
 def backup_system_route() -> Response:
-    zip_data = create_system_backup_zip(session["user_id"])
-    return Response(
-        zip_data,
-        mimetype="application/zip",
-        headers={"Content-Disposition": "attachment; filename=DocSeal_System_Backup.zip"},
+    return _attachment_response(
+        create_system_backup_zip(session["user_id"]),
+        "application/zip",
+        "DocSeal_System_Backup.zip",
     )
 
 
