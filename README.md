@@ -150,70 +150,87 @@ Contoh: `DOCSEAL_DEMO=1 python3 main.py`
 
 ## Memakai CLI
 
-CLI punya dua mode:
+Semua perintah dijalankan dari **shell interaktif DocSeal**. Masuk sekali dari terminal:
 
-1. **Shell interaktif.** Ketik `docseal` (jika `venv` aktif) atau `./docseal`. Prompt `[belum-login@docseal]>` muncul, lalu perintah bisa diketik langsung: `login admin`, `status`, `upload ...`, `logout` untuk ganti akun, `exit` untuk kembali ke terminal.
-2. **Satu baris.** `docseal <perintah>` atau `./docseal <perintah>` langsung dari terminal.
+```bash
+source venv/bin/activate   # setelah `pip install -e .`
+docseal                    # tanpa venv aktif: ./docseal
+```
 
-Nama file otomatis dicari di `data/dummy_docs/`, jadi cukup tulis `Berkas_Jamaah_01` tanpa path dan tanpa `.pdf`. Sandi, passphrase enkripsi, dan sandi akun baru selalu ditanyakan secara tersembunyi, tidak diketik sebagai argumen. Daftar lengkap perintah: `./docseal --help`.
+Prompt `[belum-login@docseal]>` muncul. Dari sini perintah diketik langsung tanpa awalan apa pun: `login admin`, `status`, `upload ...`. Ketik `logout` untuk ganti akun, `help` untuk daftar perintah, dan `exit` untuk kembali ke terminal.
+
+Nama file otomatis dicari di `data/dummy_docs/`, jadi cukup tulis `Berkas_Jamaah_01` tanpa path dan tanpa `.pdf`. Sandi, passphrase enkripsi, dan sandi akun baru selalu ditanyakan secara tersembunyi, tidak diketik sebagai argumen.
 
 ### Persiapan demo
 
+Reset hanya boleh dilakukan Admin dan menghapus semua PDF, jadi lakukan sebelum membuat PDF dummy:
+
+```text
+login admin                      # sandi: admin123
+reset -y                         # kosongkan database & arsip (ID mulai dari 1), sesi ikut berakhir
+exit
+```
+
+Kembali di terminal, buat 3 PDF dummy standar (`Berkas_Jamaah_01`, `_Copy`, `_Revisi`) lalu masuk shell lagi:
+
 ```bash
-./docseal reset -y                       # kosongkan database & arsip percobaan (ID mulai dari 1)
 python3 -m tests.generate_dummy --default
-./docseal generate Surat_Rekomendasi_01  # PDF berisi paragraf otomatis
+docseal
 ```
 
 ### 1. Staf (maker)
 
-```bash
-./docseal login staf                     # sandi: staf123
-./docseal upload Berkas_Jamaah_01        # masuk antrean PENDING
-./docseal upload Berkas_Salah_02
-./docseal approve 1                      # ditolak: ACCESS_DENIED (tercatat di log)
-./docseal exit
+```text
+login staf                       # sandi: staf123
+upload Berkas_Jamaah_01          # masuk antrean PENDING
+generate Berkas_Salah_02 --isi "Data jamaah belum lengkap."
+upload Berkas_Salah_02
+approve 1                        # ditolak: ACCESS_DENIED (tercatat di log)
+logout
 ```
 
 ### 2. Operator (checker)
 
-```bash
-./docseal login operator                 # sandi: operator123
-./docseal pending                        # lihat antrean
-./docseal approve 1                      # bisa pakai ID atau nama dokumen
-./docseal reject 2
+```text
+login operator                   # sandi: operator123
+pending                          # lihat antrean
+approve 1                        # bisa pakai ID atau nama dokumen
+reject 2
 
-./docseal upload Surat_Rekomendasi_01                     # langsung APPROVED
-./docseal upload Berkas_Jamaah_01_Copy                    # ditolak: DUPLICATE
-./docseal upload Berkas_Jamaah_01_Revisi Berkas_Jamaah_01 # jadi Berkas_Jamaah_01 v2
+generate Surat_Rekomendasi_01                      # isi paragraf ditanyakan, Enter kosong untuk selesai
+upload Surat_Rekomendasi_01                        # langsung APPROVED
+upload Berkas_Jamaah_01_Copy                       # ditolak: DUPLICATE
+upload Berkas_Jamaah_01_Revisi Berkas_Jamaah_01    # jadi Berkas_Jamaah_01 v2
 
-./docseal verify 1 Berkas_Jamaah_01 --cert   # cek keaslian + Berita Acara PDF
-./docseal encrypt 1                          # passphrase ditanyakan dua kali
-./docseal decrypt 1
-./docseal exit
+verify 1 Berkas_Jamaah_01 --cert # cek keaslian + Berita Acara PDF
+encrypt 1                        # passphrase ditanyakan dua kali
+decrypt 1
+logout
 ```
 
 ### 3. Auditor
 
-```bash
-./docseal login auditor                  # sandi: auditor123
-./docseal scan                           # batch scan semua arsip APPROVED
-./docseal logs                           # 20 aktivitas terbaru
-./docseal export                         # data/DocSeal_Audit_Trail.csv
-./docseal exit
+```text
+login auditor                    # sandi: auditor123
+scan                             # batch scan semua arsip APPROVED
+logs                             # 20 aktivitas terbaru
+export                           # data/DocSeal_Audit_Trail.csv
+logout
 ```
 
 ### 4. Admin
 
-```bash
-./docseal login admin                    # sandi: admin123
-./docseal users
-./docseal add-user staf_tabanan staf     # sandi akun baru ditanyakan
-./docseal passwd                         # ganti sandi sendiri
-./docseal list
-./docseal backup                         # data/DocSeal_System_Backup.zip
-./docseal exit
+```text
+login admin                      # sandi: admin123
+users
+add-user staf_tabanan staf       # sandi akun baru ditanyakan
+passwd                           # ganti sandi sendiri
+list
+backup                           # data/DocSeal_System_Backup.zip
+exit                             # logout sekaligus keluar dari shell
 ```
+
+Perintah yang sama juga bisa dijalankan satu per satu dari terminal tanpa masuk shell, misalnya `docseal list`.
 
 Simulasi otomatis dari unggah sampai ekspor log bisa dijalankan dengan `python3 run_demo.py`. Perhatian: skrip ini menghapus `data/docseal.db` lalu membuat ulang dari awal.
 
@@ -224,7 +241,7 @@ Simulasi otomatis dari unggah sampai ekspor log bisa dijalankan dengan `python3 
 ```text
 DocSeal/
 ├── main.py                       # Entry point Web UI lokal
-├── docseal                       # Wrapper CLI (./docseal <perintah>), bisa dipanggil dari folder mana pun
+├── docseal                       # Pembuka shell CLI tanpa venv aktif, bisa dipanggil dari folder mana pun
 ├── Start_DocSeal.bat             # Launcher Windows
 ├── start_docseal.sh              # Launcher Linux/macOS
 ├── run_demo.py                   # Simulasi otomatis end-to-end (menghapus database lama)
