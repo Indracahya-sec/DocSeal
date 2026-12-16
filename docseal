@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Pembungkus CLI DocSeal: bisa dijalankan dari folder mana pun (termasuk lewat symlink).
+# Folder kerja tidak diubah, jadi path file relatif (mis. ./surat.pdf) tetap mengacu ke folder Anda.
+DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 PY="python3"
-[ -x "venv/bin/python" ] && PY="venv/bin/python"
+[ -x "$DIR/venv/bin/python" ] && PY="$DIR/venv/bin/python"
+export PYTHONPATH="$DIR${PYTHONPATH:+:$PYTHONPATH}"
 exec "$PY" -m src.cli.main_cli "$@"

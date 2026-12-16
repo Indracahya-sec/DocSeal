@@ -2,48 +2,44 @@
 <html lang="id">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Login - DocSeal On-Premise</title>
-    <style>
-        body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
-        .card { background: #1e293b; padding: 2rem; border-radius: 10px; width: 360px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); border: 1px solid #334155; }
-        h2 { margin-top: 0; color: #38bdf8; text-align: center; }
-        p.sub { font-size: 0.85rem; color: #94a3b8; text-align: center; margin-bottom: 1.5rem; }
-        label { display: block; margin-bottom: 0.4rem; font-size: 0.9rem; }
-        input { width: 100%; padding: 0.65rem; margin-bottom: 1rem; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; box-sizing: border-box; }
-        button { width: 100%; padding: 0.75rem; background: #0284c7; color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; }
-        button:hover { background: #0369a1; }
-        .alert { padding: 0.75rem; border-radius: 6px; margin-bottom: 1rem; font-size: 0.85rem; background: #7f1d1d; color: #fecaca; border-left: 4px solid #ef4444; }
-        .alert.success { background: #064e3b; color: #d1fae5; border-left-color: #10b981; }
-        .alert.warning { background: #78350f; color: #fef3c7; border-left-color: #f59e0b; }
-        .roles-hint { margin-top: 1.2rem; font-size: 0.78rem; color: #94a3b8; background: #0f172a; padding: 0.75rem; border-radius: 6px; }
-    </style>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
 </head>
 <body>
-    <div class="card">
-        <h2>DocSeal</h2>
-        <p class="sub"><strong>Kantor Kementerian Haji dan Umrah<br>Kabupaten Tabanan</strong><br>Sistem Proteksi &amp; Integritas Dokumen Digital (On-Premise)</p>
+    <main class="login-page">
+        <div class="login-card">
+            <h1>DocSeal</h1>
+            <p class="sub"><strong>Kantor Kementerian Haji dan Umrah<br>Kabupaten Tabanan</strong><br>Sistem Proteksi &amp; Integritas Dokumen Digital (On-Premise)</p>
 
-        {% with messages = get_flashed_messages(with_categories=true) %}
-          {% for category, message in messages %}
-            <div class="alert {{ category }}">{{ message }}</div>
-          {% endfor %}
-        {% endwith %}
+            {% with messages = get_flashed_messages(with_categories=true) %}
+              {% for category, message in messages %}
+                <div class="alert {{ category }}" role="{{ 'status' if category == 'success' else 'alert' }}">{{ message }}</div>
+              {% endfor %}
+            {% endwith %}
 
-        <form method="POST" action="{{ url_for('login') }}">
-            <label>Username</label>
-            <input type="text" name="username" required placeholder="admin / operator / staf / auditor">
-            <label>Password</label>
-            <input type="password" name="password" required placeholder="••••••••">
-            <button type="submit">Masuk ke Sistem</button>
-        </form>
+            <form method="POST" action="{{ url_for('login') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <label for="login-username">Username</label>
+                <input type="text" id="login-username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false">
+                <label for="login-password">Password</label>
+                <input type="password" id="login-password" name="password" required autocomplete="current-password">
+                <button type="submit" class="btn-block" data-loading="Memeriksa…">Masuk ke Sistem</button>
+            </form>
 
-        <div class="roles-hint">
-            <strong>Akun Simulasi RBAC:</strong><br>
-            • <code>admin</code> / <code>admin123</code> (Full Akses)<br>
-            • <code>operator</code> / <code>operator123</code> (Upload, Verify, Encrypt)<br>
-            • <code>staf</code> / <code>staf123</code> (Hanya Verify)<br>
-            • <code>auditor</code> / <code>auditor123</code> (Verify & Audit Log)
+            {% if show_demo_accounts %}
+            <div class="roles-hint">
+                <strong>Akun percobaan (mode demo):</strong>
+                <ul>
+                    <li><code>admin</code> / <code>admin123</code> (semua fitur)</li>
+                    <li><code>operator</code> / <code>operator123</code> (daftarkan, setujui, cek, kunci)</li>
+                    <li><code>staf</code> / <code>staf123</code> (ajukan dokumen, cek keaslian)</li>
+                    <li><code>auditor</code> / <code>auditor123</code> (cek keaslian, lihat log)</li>
+                </ul>
+            </div>
+            {% endif %}
         </div>
-    </div>
+    </main>
+    <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
 </body>
 </html>

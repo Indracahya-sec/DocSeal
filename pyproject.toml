@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "docseal"
+version = "1.0.0"
+description = "Sistem Proteksi, Verifikasi Integritas, dan Tata Kelola Arsip Digital On-Premise"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "flask>=3.0.0",
+    "cryptography>=42.0.0",
+    "fpdf2>=2.7.0",
+]
+
+[project.scripts]
+docseal = "src.cli.main_cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*", "tests*"]

@@ -1,4 +1,6 @@
 venv/
+build/
+*.egg-info/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -12,3 +14,6 @@ data/*.zip
 data/.cli_*
 AGENTS.md
 SKILL.md
+
+# Mockup brainstorming (lokal)
+.superpowers/

@@ -4,6 +4,7 @@ import zipfile
 from pathlib import Path
 
 from src.config import DATA_DIR
+from src.core.timefmt import to_local_time
 from src.database.connection import db_session
 
 
@@ -52,7 +53,7 @@ def export_audit_logs_csv(
     writer.writerows(
         [
             r["log_id"],
-            r["timestamp"],
+            to_local_time(r["timestamp"]),
             r["actor"],
             r["role"],
             r["action"],
@@ -81,7 +82,12 @@ def create_system_backup_zip(
 
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         for item in sorted(DATA_DIR.rglob("*")):
-            if item.is_file() and item.suffix.lower() in allowed_exts and not item.name.startswith("temp_"):
+            # temp_ = unggahan sementara; Decrypted_ = salinan polos hasil dekripsi lama, tidak boleh ikut backup.
+            if (
+                item.is_file()
+                and item.suffix.lower() in allowed_exts
+                and not item.name.startswith(("temp_", "Decrypted_"))
+            ):
                 zf.write(item, arcname=str(item.relative_to(DATA_DIR)))
                 bundled_count += 1
 

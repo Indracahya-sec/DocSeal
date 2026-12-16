@@ -12,6 +12,9 @@ SECRET_KEY = os.environ.get("DOCSEAL_SECRET_KEY") or secrets.token_hex(32)
 MAX_FILE_SIZE = 10 * 1024 * 1024
 PDF_MAGIC_HEADER = b"%PDF-"
 
+# Mode demo (DOCSEAL_DEMO=1): tampilkan akun simulasi di halaman login dan fitur "Buat PDF Contoh" di web.
+DEMO_MODE = os.environ.get("DOCSEAL_DEMO", "").strip().lower() in {"1", "true", "yes"}
+
 
 def ensure_directories() -> None:
     """Memastikan direktori penyimpanan arsip lokal tersedia sebelum operasi I/O."""

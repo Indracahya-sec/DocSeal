@@ -2,354 +2,416 @@
 <html lang="id">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Dashboard - DocSeal</title>
-    <style>
-        body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 0; }
-        header { background: #1e293b; padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; }
-        .badge-role { background: #0284c7; padding: 0.25rem 0.6rem; border-radius: 4px; font-size: 0.8rem; font-weight: bold; text-transform: uppercase; }
-        .container { max-width: 1200px; margin: 1.5rem auto; padding: 0 1rem; }
-        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.2rem; margin-bottom: 1.5rem; }
-        .card { background: #1e293b; padding: 1.25rem; border-radius: 8px; border: 1px solid #334155; margin-bottom: 1.5rem; }
-        h3 { margin-top: 0; color: #38bdf8; border-bottom: 1px solid #334155; padding-bottom: 0.5rem; }
-        label { display: block; font-size: 0.85rem; margin-bottom: 0.3rem; color: #cbd5e1; }
-        input, select, textarea { width: 100%; padding: 0.55rem; margin-bottom: 0.8rem; border-radius: 5px; border: 1px solid #475569; background: #0f172a; color: #fff; box-sizing: border-box; font-family: inherit; }
-        button { padding: 0.6rem 1rem; background: #0284c7; color: #fff; border: none; border-radius: 5px; font-weight: bold; cursor: pointer; }
-        button.btn-enc { background: #7c3aed; }
-        button.btn-dec { background: #059669; }
-        button.btn-usr { background: #d97706; }
-        table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-        th, td { padding: 0.65rem; text-align: left; border-bottom: 1px solid #334155; }
-        th { background: #0f172a; color: #94a3b8; }
-        code { font-family: monospace; background: #0f172a; padding: 0.2rem 0.4rem; border-radius: 4px; color: #38bdf8; }
-        .valid-box { background: #064e3b; border: 2px solid #10b981; color: #ecfdf5; padding: 1rem; border-radius: 8px; margin-bottom: 1.5rem; }
-        .mod-box { background: #7f1d1d; border: 2px solid #ef4444; color: #fef2f2; padding: 1rem; border-radius: 8px; margin-bottom: 1.5rem; }
-        .flash { padding: 0.8rem 1rem; border-radius: 6px; margin-bottom: 1rem; background: #1e3a8a; border-left: 4px solid #38bdf8; }
-        .flash.success { background: #064e3b; border-left-color: #10b981; color: #d1fae5; }
-        .flash.danger { background: #7f1d1d; border-left-color: #ef4444; color: #fecaca; }
-        .flash.warning { background: #78350f; border-left-color: #f59e0b; color: #fef3c7; }
-        a.logout { color: #f87171; text-decoration: none; font-weight: bold; margin-left: 1rem; }
-        a.dl-link { color: #a78bfa; text-decoration: none; font-weight: bold; }
-    </style>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
 </head>
 <body>
-    <header>
-        <div>
-            <strong>DocSeal</strong> | Kantor Kementerian Haji dan Umrah Kabupaten Tabanan (Sistem Keamanan Dokumen On-Premise)
-        </div>
-        <div>
-            {% if session['role'] == 'admin' %}
-                <a href="{{ url_for('backup_system_route') }}" style="background: #0284c7; color: white; text-decoration: none; padding: 0.35rem 0.75rem; border-radius: 4px; font-size: 0.8rem; font-weight: bold; margin-right: 0.75rem;">Backup Sistem (.ZIP)</a>
+    {% macro hash_short(value) -%}
+        <code class="hash" title="{{ value }}">{{ value[:12] }}…{{ value[-8:] }}</code><span class="visually-hidden"> (sidik jari lengkap: {{ value }})</span>
+    {%- endmacro %}
+    {% macro csrf() -%}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{%- endmacro %}
+    {% macro file_hint(id) -%}<p class="hint" id="{{ id }}">Format PDF, maksimal {{ max_file_mb }} MB.</p>{%- endmacro %}
+    {% set approved_docs = docs | selectattr('approval_status', 'equalto', 'APPROVED') | list %}
+    {% set lockable_docs = approved_docs | rejectattr('is_encrypted') | list %}
+    {% set sealed_docs = docs | selectattr('is_encrypted') | list %}
+    {% set role = session['role'] %}
+
+    <header class="site-header">
+        <h1>DocSeal <span class="org">Kantor Kementerian Haji dan Umrah Kabupaten Tabanan · Sistem Keamanan Dokumen On-Premise</span></h1>
+        <div class="user-bar">
+            {% if can('MANAGE_USERS') %}
+                <a href="{{ url_for('backup_system_route') }}" class="btn btn-sm btn-secondary">Unduh Backup (.zip)</a>
             {% endif %}
-            User: <strong>{{ session['username'] }}</strong>
-            <span class="badge-role">{{ session['role'] }}</span>
-            <a href="{{ url_for('logout') }}" class="logout">Logout</a>
+            <span>Masuk sebagai <strong>{{ session['username'] }}</strong></span>
+            <span class="badge-role">{{ role_label(role) }}</span>
+            <a href="{{ url_for('logout') }}" class="link-logout">Keluar</a>
         </div>
     </header>
 
-    <div class="container">
+    <main class="container">
         {% with messages = get_flashed_messages(with_categories=true) %}
           {% for category, message in messages %}
-            <div class="flash {{ category }}">{{ message }}</div>
+            <div class="alert {{ category }}" role="{{ 'status' if category == 'success' else 'alert' }}">{{ message }}</div>
           {% endfor %}
         {% endwith %}
 
-        {% if verify_result %}
-            <div class="{{ 'valid-box' if verify_result.is_valid else 'mod-box' }}">
-                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
-                    <h3 style="color: white; border: none; margin: 0 0 0.5rem 0;">
-                        Hasil Verifikasi SHA-256: {{ 'VALID (DOKUMEN ASLI / UTUH)' if verify_result.is_valid else 'MODIFIED (PERINGATAN: ISI DOKUMEN TELAH BERUBAH!)' }}
-                    </h3>
-                    <form method="POST" action="{{ url_for('download_verify_certificate_route') }}" style="margin: 0;">
-                        <input type="hidden" name="doc_id" value="{{ verify_result.doc_id }}">
-                        <input type="hidden" name="current_hash" value="{{ verify_result.current_hash }}">
-                        <button type="submit" style="background: #f8fafc; color: #0f172a; padding: 0.45rem 0.9rem; font-size: 0.82rem;">
-                            Cetak Berita Acara Verifikasi (PDF)
-                        </button>
-                    </form>
-                </div>
-                <div><strong>Dokumen Acuan:</strong> {{ verify_result.doc_name }} (v{{ verify_result.version }})</div>
-                <div><strong>SHA-256 Database :</strong> <code>{{ verify_result.expected_hash }}</code></div>
-                <div><strong>SHA-256 File Uji :</strong> <code>{{ verify_result.current_hash }}</code></div>
+        <details class="guide card" {% if not docs %}open{% endif %}>
+            <summary>Cara kerja DocSeal</summary>
+            <ol class="steps">
+                <li><strong>Daftarkan</strong> dokumen asli (PDF). Sistem mencatat sidik jari digitalnya, yaitu kode unik yang berubah bila isi file berubah sedikit saja.</li>
+                <li><strong>Setujui</strong>: dokumen yang diajukan Staf diperiksa dulu oleh Admin atau Operator.</li>
+                <li><strong>Cek keaslian</strong> salinan kapan saja, atau <strong>kunci</strong> dokumen sensitif dengan passphrase.</li>
+            </ol>
+            <p class="guide-role">
+                Sebagai <strong>{{ role_label(role) }}</strong>, Anda bisa
+                {% if role == 'admin' %}memakai semua fitur, termasuk mengelola pengguna, melihat log aktivitas, dan mengunduh backup.
+                {% elif role == 'operator' %}mendaftarkan, menyetujui, mengecek, serta mengunci dan membuka dokumen.
+                {% elif role == 'staf' %}mengajukan dokumen baru (menunggu persetujuan) dan mengecek keaslian dokumen.
+                {% else %}mengecek keaslian dokumen dan memeriksa log aktivitas.{% endif %}
+            </p>
+        </details>
+
+        {% if can('APPROVE') and pending_count %}
+            <div class="alert warning notice" role="status">
+                Ada <strong>{{ pending_count }}</strong> dokumen yang menunggu persetujuan Anda.
+                <a href="#card-docs">Lihat daftar dokumen</a>
             </div>
         {% endif %}
 
-        {% if scan_result %}
-            <div class="{{ 'valid-box' if scan_result.overall_status == 'ALL_VALID' else 'mod-box' }}">
-                <h3 style="color: white; border: none; margin: 0 0 0.5rem 0;">
-                    Hasil Batch Integrity Scan: {{ 'SEMUA DOKUMEN UTUH (ALL VALID)' if scan_result.overall_status == 'ALL_VALID' else 'PERINGATAN ANOMALI DITEMUKAN!' }}
-                </h3>
-                <div style="margin-bottom: 0.75rem;">
-                    <strong>Total:</strong> {{ scan_result.total }} dokumen |
-                    <strong>Valid:</strong> {{ scan_result.valid_count }} |
-                    <strong>Modified:</strong> {{ scan_result.modified_count }} |
-                    <strong>Missing:</strong> {{ scan_result.missing_count }}
+        <div id="hasil"></div>
+        {% if verify_result %}
+            <section class="result-box {{ 'ok' if verify_result.is_valid else 'bad' }}" role="status" aria-labelledby="verify-result-title">
+                <div class="result-head">
+                    <h2 id="verify-result-title">
+                        {% if verify_result.is_valid %}Dokumen ASLI: isi file sama persis dengan dokumen yang terdaftar.
+                        {% else %}Dokumen BERBEDA: isi file tidak sama dengan dokumen yang terdaftar.{% endif %}
+                    </h2>
+                    <form method="POST" action="{{ url_for('download_verify_certificate_route') }}" data-download style="margin: 0;">
+                        {{ csrf() }}
+                        <input type="hidden" name="doc_id" value="{{ verify_result.doc_id }}">
+                        <button type="submit" class="btn-light btn-sm" data-loading="Menyiapkan PDF…">Cetak Berita Acara (PDF)</button>
+                    </form>
                 </div>
+                {% if not verify_result.is_valid %}
+                    <p class="meta">File mungkin sudah diedit atau disimpan ulang, atau dokumen asli yang dipilih bukan pasangannya.</p>
+                {% endif %}
+                <div><strong>Dokumen asli:</strong> {{ verify_result.doc_name }} (v{{ verify_result.version }})</div>
+                <div><strong>Sidik jari terdaftar:</strong> <code>{{ verify_result.expected_hash }}</code></div>
+                <div><strong>Sidik jari file yang dicek:</strong> <code>{{ verify_result.current_hash }}</code></div>
+            </section>
+        {% endif %}
+
+        {% if scan_result %}
+            {% set scan_labels = {'VALID': ('Utuh', 'ok'), 'MODIFIED': ('Berubah', 'bad'), 'MISSING': ('Hilang', 'bad')} %}
+            <section class="result-box {{ 'ok' if scan_result.overall_status == 'ALL_VALID' else 'bad' }}" role="status" aria-labelledby="scan-result-title">
+                <h2 id="scan-result-title">
+                    {% if scan_result.overall_status == 'ALL_VALID' %}Semua arsip utuh.{% else %}Ada arsip yang berubah atau hilang.{% endif %}
+                </h2>
+                <div class="meta">
+                    {{ scan_result.total }} dokumen dicek: {{ scan_result.valid_count }} utuh,
+                    {{ scan_result.modified_count }} berubah, {{ scan_result.missing_count }} hilang.
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">ID</th>
+                                <th scope="col">Dokumen</th>
+                                <th scope="col">Hasil</th>
+                                <th scope="col">Sidik jari terdaftar</th>
+                                <th scope="col">Sidik jari file sekarang</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in scan_result.results %}
+                            {% set label = scan_labels.get(item.status, (item.status, 'bad')) %}
+                            <tr>
+                                <td>#{{ item.doc_id }}</td>
+                                <td><strong>{{ item.doc_name }} (v{{ item.version }})</strong></td>
+                                <td><span class="status {{ label[1] }}">{{ label[0] }}</span></td>
+                                <td>{{ hash_short(item.expected_hash) }}</td>
+                                <td>{% if item.current_hash != '-' %}{{ hash_short(item.current_hash) }}{% else %}<strong>File tidak ada</strong>{% endif %}</td>
+                            </tr>
+                            {% else %}
+                            <tr><td colspan="5" class="empty">Belum ada dokumen yang disetujui untuk dicek.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        {% endif %}
+
+        <div class="grid">
+            {% if can('UPLOAD') %}
+            <section class="card" id="card-upload" aria-labelledby="card-upload-title">
+                <h2 id="card-upload-title">Daftarkan Dokumen Baru</h2>
+                {% if role == 'staf' %}
+                <p class="hint warn">Dokumen yang Anda ajukan berstatus <strong>Menunggu</strong> sampai disetujui Admin atau Operator.</p>
+                {% endif %}
+                <form method="POST" action="{{ url_for('upload') }}" enctype="multipart/form-data">
+                    {{ csrf() }}
+                    <label for="up-name">Nama dokumen</label>
+                    <input type="text" id="up-name" name="doc_name" required placeholder="Contoh: Berkas_Jamaah_01" aria-describedby="up-name-hint">
+                    <p class="hint" id="up-name-hint">Pakai nama yang sama untuk revisi, maka versinya naik otomatis (v1, v2, …).</p>
+                    <label for="up-file">File PDF</label>
+                    <input type="file" id="up-file" name="file" required accept=".pdf,application/pdf" data-max-bytes="{{ max_file_bytes }}" aria-describedby="up-file-hint">
+                    {{ file_hint('up-file-hint') }}
+                    <button type="submit" data-loading="Mengunggah…">{% if role == 'staf' %}Ajukan Dokumen{% else %}Daftarkan Dokumen{% endif %}</button>
+                </form>
+            </section>
+            {% endif %}
+
+            <section class="card" id="card-verify" aria-labelledby="card-verify-title">
+                <h2 id="card-verify-title">Cek Keaslian Dokumen</h2>
+                <p class="hint lead">Unggah salinan yang ingin dicek. Sistem membandingkan sidik jarinya (SHA-256) dengan dokumen asli yang terdaftar.</p>
+                <form method="POST" action="{{ url_for('verify') }}" enctype="multipart/form-data">
+                    {{ csrf() }}
+                    <label for="ver-doc">Dokumen asli</label>
+                    <select id="ver-doc" name="doc_id" required>
+                        {% for d in approved_docs %}
+                            <option value="{{ d.doc_id }}">#{{ d.doc_id }} {{ d.doc_name }} (v{{ d.version }})</option>
+                        {% else %}
+                            <option value="" disabled selected>Belum ada dokumen yang disetujui</option>
+                        {% endfor %}
+                    </select>
+                    {% if not approved_docs %}<p class="hint">Daftarkan dokumen terlebih dahulu. Dokumen dari Staf perlu disetujui Admin/Operator.</p>{% endif %}
+                    <label for="ver-file">File yang ingin dicek</label>
+                    <input type="file" id="ver-file" name="file" required accept=".pdf,application/pdf" data-max-bytes="{{ max_file_bytes }}" aria-describedby="ver-file-hint">
+                    {{ file_hint('ver-file-hint') }}
+                    <button type="submit" data-loading="Mengecek…" {% if not approved_docs %}disabled{% endif %}>Cek Keaslian</button>
+                </form>
+                <hr class="divider">
+                <form method="POST" action="{{ url_for('scan_all_route') }}">
+                    {{ csrf() }}
+                    <p class="hint lead">Atau cek apakah semua arsip di server masih utuh, tanpa mengunggah apa pun.</p>
+                    <button type="submit" class="btn-block btn-secondary" data-loading="Mengecek semua arsip…">Cek Semua Arsip Sekaligus</button>
+                </form>
+            </section>
+
+            {% if can('ENCRYPT') %}
+            <section class="card" id="card-encrypt" aria-labelledby="card-encrypt-title">
+                <h2 id="card-encrypt-title">Kunci Dokumen Sensitif</h2>
+                <p class="hint lead">Dokumen dikunci dengan passphrase (enkripsi AES-256-GCM) menjadi file .seal. Tanpa passphrase, isinya tidak bisa dibaca.</p>
+                <form method="POST" action="{{ url_for('encrypt_route') }}">
+                    {{ csrf() }}
+                    <label for="enc-doc">Dokumen</label>
+                    <select id="enc-doc" name="doc_id" required>
+                        {% for d in lockable_docs %}
+                            <option value="{{ d.doc_id }}">#{{ d.doc_id }} {{ d.doc_name }} (v{{ d.version }})</option>
+                        {% else %}
+                            <option value="" disabled selected>Tidak ada dokumen yang bisa dikunci</option>
+                        {% endfor %}
+                    </select>
+                    <label for="enc-pass">Passphrase</label>
+                    <input type="password" id="enc-pass" name="passphrase" required minlength="4" autocomplete="new-password" aria-describedby="enc-pass-hint">
+                    <p class="hint" id="enc-pass-hint">Minimal 4 karakter. Passphrase tidak bisa dipulihkan, jadi simpan di tempat aman.</p>
+                    <label for="enc-pass-confirm">Ulangi passphrase</label>
+                    <input type="password" id="enc-pass-confirm" name="passphrase_confirm" required minlength="4" autocomplete="new-password" data-match="enc-pass">
+                    <button type="submit" class="btn-crypto" data-loading="Mengunci…" {% if not lockable_docs %}disabled{% endif %}>Kunci Dokumen</button>
+                </form>
+            </section>
+            {% endif %}
+
+            {% if can('DECRYPT') %}
+            <section class="card" id="card-decrypt" aria-labelledby="card-decrypt-title">
+                <h2 id="card-decrypt-title">Buka Dokumen Terkunci</h2>
+                <p class="hint lead">Isi passphrase yang dipakai saat mengunci. File PDF aslinya langsung terunduh.</p>
+                <form method="POST" action="{{ url_for('decrypt_route') }}" data-download>
+                    {{ csrf() }}
+                    <label for="dec-doc">Dokumen terkunci</label>
+                    <select id="dec-doc" name="doc_id" required>
+                        {% for d in sealed_docs %}
+                            <option value="{{ d.doc_id }}">#{{ d.doc_id }} {{ d.doc_name }} (v{{ d.version }})</option>
+                        {% else %}
+                            <option value="" disabled selected>Belum ada dokumen yang dikunci</option>
+                        {% endfor %}
+                    </select>
+                    <label for="dec-pass">Passphrase</label>
+                    <input type="password" id="dec-pass" name="passphrase" required autocomplete="off">
+                    <button type="submit" class="btn-crypto" data-loading="Membuka…" {% if not sealed_docs %}disabled{% endif %}>Buka &amp; Unduh PDF</button>
+                </form>
+            </section>
+            {% endif %}
+
+            {% if can('MANAGE_USERS') %}
+            <section class="card" id="card-users" aria-labelledby="card-users-title">
+                <h2 id="card-users-title">Tambah Pengguna</h2>
+                <form method="POST" action="{{ url_for('create_user_route') }}">
+                    {{ csrf() }}
+                    <label for="usr-name">Username</label>
+                    <input type="text" id="usr-name" name="username" required placeholder="Contoh: staf_tabanan" autocomplete="off" autocapitalize="none" spellcheck="false">
+                    <label for="usr-pass">Password awal</label>
+                    <input type="password" id="usr-pass" name="password" required minlength="4" autocomplete="new-password" aria-describedby="usr-pass-hint">
+                    <p class="hint" id="usr-pass-hint">Minimal 4 karakter. Minta pengguna menggantinya setelah login pertama.</p>
+                    <label for="usr-role">Peran</label>
+                    <select id="usr-role" name="role" required>
+                        <option value="staf">Staf: ajukan dokumen, cek keaslian</option>
+                        <option value="operator">Operator: daftarkan, setujui, cek, kunci &amp; buka dokumen</option>
+                        <option value="auditor">Auditor: cek keaslian, lihat log aktivitas</option>
+                        <option value="admin">Admin: semua fitur + kelola pengguna</option>
+                    </select>
+                    <button type="submit" data-loading="Menyimpan…">Tambah Pengguna</button>
+                </form>
+            </section>
+            {% endif %}
+
+            <section class="card" id="card-password" aria-labelledby="card-password-title">
+                <h2 id="card-password-title">Ganti Password Saya</h2>
+                <form method="POST" action="{{ url_for('change_password_route') }}">
+                    {{ csrf() }}
+                    <input type="text" name="username" value="{{ session['username'] }}" autocomplete="username" hidden>
+                    <label for="pw-old">Password saat ini</label>
+                    <input type="password" id="pw-old" name="old_password" required autocomplete="current-password">
+                    <label for="pw-new">Password baru</label>
+                    <input type="password" id="pw-new" name="new_password" required minlength="4" autocomplete="new-password" aria-describedby="pw-new-hint">
+                    <p class="hint" id="pw-new-hint">Minimal 4 karakter.</p>
+                    <label for="pw-new-confirm">Ulangi password baru</label>
+                    <input type="password" id="pw-new-confirm" required minlength="4" autocomplete="new-password" data-match="pw-new">
+                    <button type="submit" class="btn-secondary" data-loading="Menyimpan…">Simpan Password Baru</button>
+                </form>
+            </section>
+
+            {% if demo_mode and can('UPLOAD') %}
+            <section class="card card-demo" id="card-generate" aria-labelledby="card-generate-title">
+                <h2 id="card-generate-title">Buat PDF Contoh <span class="badge-demo">Demo</span></h2>
+                <p class="hint lead">Untuk latihan: buat PDF sederhana dari teks tanpa perlu menyiapkan file sendiri.</p>
+                <form method="POST" action="{{ url_for('generate_dummy_route') }}" data-download>
+                    {{ csrf() }}
+                    <label for="gen-name">Nama dokumen</label>
+                    <input type="text" id="gen-name" name="doc_name" required placeholder="Contoh: Surat_Keterangan_01">
+                    <label for="gen-content">Isi dokumen</label>
+                    <textarea id="gen-content" name="content" rows="4" required aria-describedby="gen-content-hint"></textarea>
+                    <p class="hint" id="gen-content-hint">Tekan Enter untuk paragraf baru.</p>
+                    <label for="gen-mode">Setelah dibuat</label>
+                    <select id="gen-mode" name="mode">
+                        <option value="register">Langsung daftarkan</option>
+                        <option value="download">Unduh saja (tidak didaftarkan)</option>
+                    </select>
+                    <button type="submit" data-loading="Membuat PDF…">Buat PDF</button>
+                </form>
+            </section>
+            {% endif %}
+        </div>
+
+        <section class="card" id="card-docs" aria-labelledby="card-docs-title">
+            <h2 id="card-docs-title">Daftar Dokumen</h2>
+            <div class="table-wrap">
                 <table>
                     <thead>
                         <tr>
-                            <th>Doc ID</th>
-                            <th>Nama Dokumen</th>
-                            <th>Status Fisik</th>
-                            <th>SHA-256 Database</th>
-                            <th>SHA-256 Disk Saat Ini</th>
+                            <th scope="col">ID</th>
+                            <th scope="col">Nama dokumen</th>
+                            <th scope="col">Versi</th>
+                            <th scope="col">Sidik jari (SHA-256)</th>
+                            <th scope="col">Persetujuan</th>
+                            <th scope="col">Dikunci</th>
+                            <th scope="col">Diunggah oleh</th>
+                            <th scope="col">Waktu</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {% for item in scan_result.results %}
+                        {% for d in docs %}
                         <tr>
-                            <td>#{{ item.doc_id }}</td>
-                            <td><strong>{{ item.doc_name }} (v{{ item.version }})</strong></td>
-                            <td><strong>{{ item.status }}</strong></td>
-                            <td><code>{{ item.expected_hash[:20] }}...</code></td>
-                            <td><code>{{ item.current_hash[:20] + '...' if item.current_hash != '-' else 'FILE HILANG' }}</code></td>
+                            <td>#{{ d.doc_id }}</td>
+                            <td><strong>{{ d.doc_name }}</strong></td>
+                            <td>v{{ d.version }}</td>
+                            <td>{{ hash_short(d.sha256_hash) }}</td>
+                            <td>
+                                {% if d.approval_status == 'APPROVED' %}
+                                    <span class="status ok">Disetujui</span>
+                                    {% if d.approver %}<small class="muted">oleh {{ d.approver }}</small>{% endif %}
+                                {% elif d.approval_status == 'REJECTED' %}
+                                    <span class="status bad">Ditolak</span>
+                                    {% if d.approver %}<small class="muted">oleh {{ d.approver }}</small>{% endif %}
+                                {% else %}
+                                    <span class="status pending">Menunggu</span>
+                                    {% if can('APPROVE') %}
+                                    <div class="review-actions">
+                                        <form method="POST" action="{{ url_for('review_document_route', doc_id=d.doc_id) }}">
+                                            {{ csrf() }}
+                                            <input type="hidden" name="decision" value="approve">
+                                            <button type="submit" class="btn-success btn-sm" aria-label="Setujui dokumen {{ d.doc_name }}">Setujui</button>
+                                        </form>
+                                        <form method="POST" action="{{ url_for('review_document_route', doc_id=d.doc_id) }}" data-confirm="Tolak dokumen &quot;{{ d.doc_name }}&quot; (v{{ d.version }})? Keputusan ini tercatat di log aktivitas dan tidak bisa dibatalkan.">
+                                            {{ csrf() }}
+                                            <input type="hidden" name="decision" value="reject">
+                                            <button type="submit" class="btn-danger btn-sm" aria-label="Tolak dokumen {{ d.doc_name }}">Tolak</button>
+                                        </form>
+                                    </div>
+                                    {% endif %}
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if d.is_encrypted %}
+                                    {% if can('ENCRYPT') or can('DECRYPT') %}
+                                        <a class="dl-link" href="{{ url_for('download_seal', doc_id=d.doc_id) }}">Ya, unduh .seal</a>
+                                    {% else %}
+                                        Ya
+                                    {% endif %}
+                                {% else %}
+                                    <span class="muted">Tidak</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ d.uploader }}</td>
+                            <td>{{ d.created_at | localtime }}</td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="8" class="empty">Belum ada dokumen. Mulai dari bagian "Daftarkan Dokumen Baru".</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        {% if can('MANAGE_USERS') and users %}
+        <section class="card" id="card-userlist" aria-labelledby="card-userlist-title">
+            <h2 id="card-userlist-title">Daftar Pengguna</h2>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">ID</th>
+                            <th scope="col">Username</th>
+                            <th scope="col">Peran</th>
+                            <th scope="col">Terdaftar sejak</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for u in users %}
+                        <tr>
+                            <td>#{{ u.user_id }}</td>
+                            <td><strong>{{ u.username }}</strong></td>
+                            <td><span class="badge-role">{{ role_label(u.role) }}</span></td>
+                            <td>{{ u.created_at | localtime }}</td>
                         </tr>
                         {% endfor %}
                     </tbody>
                 </table>
             </div>
+        </section>
         {% endif %}
 
-        <div class="grid">
-            {% if session['role'] in ['admin', 'operator', 'staf'] %}
-            <div class="card">
-                <h3>Generate Dokumen PDF</h3>
-                <form method="POST" action="{{ url_for('generate_dummy_route') }}">
-                    <label>Nama Dokumen</label>
-                    <input type="text" name="doc_name" required placeholder="Contoh: Surat_Keterangan_01">
-                    <label>Isi Paragraf Dokumen</label>
-                    <textarea name="content" rows="4" required placeholder="Ketik isi dokumen... (tekan Enter untuk paragraf baru, tata letak disesuaikan otomatis)"></textarea>
-                    <label>Aksi Simpan</label>
-                    <select name="mode">
-                        <option value="save_only">Simpan ke folder data/dummy_docs/</option>
-                        <option value="download">Simpan &amp; Unduh PDF</option>
-                        <option value="register">Simpan &amp; Registrasi SHA-256</option>
-                    </select>
-                    <button type="submit" style="background: #0d9488;">Generate PDF</button>
-                </form>
+        {% if can('VIEW_LOGS') %}
+        <section class="card" id="card-logs" aria-labelledby="card-logs-title">
+            <div class="card-head">
+                <h2 id="card-logs-title">Log Aktivitas</h2>
+                <a href="{{ url_for('export_logs_route') }}" class="btn btn-success btn-sm">Unduh Semua Log (.csv)</a>
             </div>
-
-            <div class="card">
-                <h3>1. Unggah & Registrasi Dokumen</h3>
-                {% if session['role'] == 'staf' %}
-                <p style="font-size: 0.8rem; color: #fbbf24; margin: 0 0 0.6rem 0;">*Unggahan Staf berstatus PENDING hingga disetujui Admin/Operator.</p>
-                {% endif %}
-                <form method="POST" action="{{ url_for('upload') }}" enctype="multipart/form-data">
-                    <label>Nama Entitas Dokumen</label>
-                    <input type="text" name="doc_name" required placeholder="Contoh: Berkas_Jamaah_01">
-                    <label>Pilih File (Data Dummy PDF)</label>
-                    <input type="file" name="file" required>
-                    <button type="submit">{% if session['role'] == 'staf' %}Ajukan Dokumen (Pending){% else %}Hitung SHA-256 & Simpan{% endif %}</button>
-                </form>
-            </div>
-            {% endif %}
-
-            <div class="card">
-                <h3>2. Verifikasi Keaslian (Integrity Check)</h3>
-                <form method="POST" action="{{ url_for('verify') }}" enctype="multipart/form-data">
-                    <label>Pilih Dokumen Resmi (APPROVED) di Database</label>
-                    <select name="doc_id" required>
-                        {% for d in docs if d.approval_status == 'APPROVED' %}
-                            <option value="{{ d.doc_id }}">[ID:{{ d.doc_id }}] {{ d.doc_name }} (v{{ d.version }})</option>
+            <p class="hint lead">Menampilkan {{ log_limit }} aktivitas terbaru. Log tidak bisa diubah atau dihapus. Unduh CSV untuk melihat seluruh riwayat.</p>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">ID</th>
+                            <th scope="col">Waktu</th>
+                            <th scope="col">Pengguna</th>
+                            <th scope="col">Aksi</th>
+                            <th scope="col">Dokumen</th>
+                            <th scope="col">Hasil</th>
+                            <th scope="col">Keterangan</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for l in logs %}
+                        <tr>
+                            <td>#{{ l.log_id }}</td>
+                            <td>{{ l.timestamp | localtime }}</td>
+                            <td><strong>{{ l.actor }}</strong></td>
+                            <td><code>{{ l.action }}</code></td>
+                            <td>{{ '#' ~ l.doc_id if l.doc_id else '-' }}</td>
+                            <td><strong>{{ l.status_result }}</strong></td>
+                            <td>{{ l.details }}</td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="7" class="empty">Belum ada aktivitas tercatat.</td></tr>
                         {% endfor %}
-                    </select>
-                    <label>Unggah File Fisik yang Ingin Diperiksa</label>
-                    <input type="file" name="file" required>
-                    <button type="submit">Verifikasi Integritas</button>
-                </form>
-                <hr style="border: 0; border-top: 1px solid #334155; margin: 1rem 0;">
-                <form method="POST" action="{{ url_for('scan_all_route') }}">
-                    <button type="submit" style="width: 100%; background: #0f766e;">Pindai Seluruh Arsip Lokal (Batch Scan)</button>
-                </form>
+                    </tbody>
+                </table>
             </div>
-
-            {% if session['role'] in ['admin', 'operator'] %}
-            <div class="card">
-                <h3>3. Kunci Dokumen Sensitif (AES-256-GCM)</h3>
-                <form method="POST" action="{{ url_for('encrypt_route') }}">
-                    <label>Pilih Dokumen Resmi (APPROVED)</label>
-                    <select name="doc_id" required>
-                        {% for d in docs if d.approval_status == 'APPROVED' %}
-                            <option value="{{ d.doc_id }}">[ID:{{ d.doc_id }}] {{ d.doc_name }} (v{{ d.version }})</option>
-                        {% endfor %}
-                    </select>
-                    <label>Passphrase Kunci AES-256</label>
-                    <input type="password" name="passphrase" required placeholder="Minimal 4 karakter">
-                    <button type="submit" class="btn-enc">Enkripsi ke .seal</button>
-                </form>
-            </div>
-
-            <div class="card">
-                <h3>4. Buka Kunci / Dekripsi Arsip (.seal)</h3>
-                <form method="POST" action="{{ url_for('decrypt_route') }}">
-                    <label>Pilih Dokumen Terenkripsi (.seal)</label>
-                    <select name="doc_id" required>
-                        {% for d in docs if d.is_encrypted %}
-                            <option value="{{ d.doc_id }}">[ID:{{ d.doc_id }}] {{ d.doc_name }} (v{{ d.version }}.seal)</option>
-                        {% endfor %}
-                    </select>
-                    <label>Passphrase Kunci AES-256</label>
-                    <input type="password" name="passphrase" required placeholder="Masukkan passphrase dekripsi">
-                    <button type="submit" class="btn-dec">Dekripsi & Unduh Dokumen</button>
-                </form>
-            </div>
-            {% endif %}
-
-            {% if session['role'] == 'admin' %}
-            <div class="card">
-                <h3>5. Manajemen Pengguna RBAC (Admin)</h3>
-                <form method="POST" action="{{ url_for('create_user_route') }}">
-                    <label>Username Baru</label>
-                    <input type="text" name="username" required placeholder="Contoh: staf_tabanan">
-                    <label>Password</label>
-                    <input type="password" name="password" required placeholder="Minimal 4 karakter">
-                    <label>Role Fungsional</label>
-                    <select name="role" required>
-                        <option value="staf">Staf (UPLOAD Pending, VERIFY)</option>
-                        <option value="operator">Operator (UPLOAD, APPROVE, VERIFY, ENCRYPT, DECRYPT)</option>
-                        <option value="auditor">Auditor (VERIFY, VIEW_LOGS)</option>
-                        <option value="admin">Admin (Full Access + MANAGE_USERS)</option>
-                    </select>
-                    <button type="submit" class="btn-usr">Tambah Akun Pengguna</button>
-                </form>
-            </div>
-            {% endif %}
-
-            <div class="card">
-                <h3>Keamanan Akun (Ganti Password)</h3>
-                <form method="POST" action="{{ url_for('change_password_route') }}">
-                    <label>Password Saat Ini</label>
-                    <input type="password" name="old_password" required placeholder="Masukkan password lama">
-                    <label>Password Baru</label>
-                    <input type="password" name="new_password" required placeholder="Minimal 4 karakter">
-                    <button type="submit" style="background: #475569;">Perbarui Password Saya</button>
-                </form>
-            </div>
-        </div>
-
-        <div class="card">
-            <h3>Daftar Dokumen Terdaftar & Fingerprint SHA-256</h3>
-            <table>
-                <thead>
-                    <tr>
-                        <th>ID</th>
-                        <th>Nama Dokumen</th>
-                        <th>Versi</th>
-                        <th>Sidik Jari Digital (SHA-256)</th>
-                        <th>Status Approval</th>
-                        <th>Status AES-256</th>
-                        <th>Pengunggah</th>
-                        <th>Waktu</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for d in docs %}
-                    <tr>
-                        <td>#{{ d.doc_id }}</td>
-                        <td><strong>{{ d.doc_name }}</strong></td>
-                        <td>v{{ d.version }}</td>
-                        <td><code>{{ d.sha256_hash }}</code></td>
-                        <td>
-                            {% if d.approval_status == 'APPROVED' %}
-                                <span style="color: #34d399; font-weight: bold;">APPROVED</span>
-                                {% if d.approver %}<small style="color:#94a3b8;">({{ d.approver }})</small>{% endif %}
-                            {% elif d.approval_status == 'REJECTED' %}
-                                <span style="color: #f87171; font-weight: bold;">REJECTED</span>
-                                {% if d.approver %}<small style="color:#94a3b8;">({{ d.approver }})</small>{% endif %}
-                            {% else %}
-                                <span style="color: #fbbf24; font-weight: bold;">PENDING</span>
-                                {% if session['role'] in ['admin', 'operator'] %}
-                                <div style="display: inline-flex; gap: 4px; margin-left: 6px;">
-                                    <form method="POST" action="{{ url_for('review_document_route', doc_id=d.doc_id) }}" style="margin:0;">
-                                        <input type="hidden" name="decision" value="approve">
-                                        <button type="submit" style="padding: 3px 8px; font-size: 0.75rem; background: #059669; width: auto;">Setujui</button>
-                                    </form>
-                                    <form method="POST" action="{{ url_for('review_document_route', doc_id=d.doc_id) }}" style="margin:0;">
-                                        <input type="hidden" name="decision" value="reject">
-                                        <button type="submit" style="padding: 3px 8px; font-size: 0.75rem; background: #dc2626; width: auto;">Tolak</button>
-                                    </form>
-                                </div>
-                                {% endif %}
-                            {% endif %}
-                        </td>
-                        <td>
-                            {% if d.is_encrypted %}
-                                {% if session['role'] in ['admin', 'operator'] %}
-                                    <a class="dl-link" href="{{ url_for('download_seal', doc_id=d.doc_id) }}">Unduh .seal</a>
-                                {% else %}
-                                    <code>Terkunci (.seal)</code>
-                                {% endif %}
-                            {% else %}
-                                Standar
-                            {% endif %}
-                        </td>
-                        <td>{{ d.uploader }}</td>
-                        <td>{{ d.created_at }}</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-
-        {% if session['role'] == 'admin' and users %}
-        <div class="card">
-            <h3>Daftar Akun Pengguna Sistem (RBAC)</h3>
-            <table>
-                <thead>
-                    <tr>
-                        <th>User ID</th>
-                        <th>Username</th>
-                        <th>Role</th>
-                        <th>Waktu Terdaftar</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for u in users %}
-                    <tr>
-                        <td>#{{ u.user_id }}</td>
-                        <td><strong>{{ u.username }}</strong></td>
-                        <td><span class="badge-role">{{ u.role }}</span></td>
-                        <td>{{ u.created_at }}</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
+        </section>
         {% endif %}
-
-        {% if session['role'] in ['admin', 'auditor'] %}
-        <div class="card">
-            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; padding-bottom: 0.5rem; margin-bottom: 0.8rem;">
-                <h3 style="border: none; padding: 0; margin: 0;">Audit Trail Log (Khusus Admin & Auditor)</h3>
-                <a href="{{ url_for('export_logs_route') }}" style="background: #059669; color: white; text-decoration: none; padding: 0.45rem 0.85rem; border-radius: 5px; font-size: 0.82rem; font-weight: bold;">Unduh Laporan Audit (.CSV)</a>
-            </div>
-            <table>
-                <thead>
-                    <tr>
-                        <th>Log ID</th>
-                        <th>Waktu</th>
-                        <th>Pelaku</th>
-                        <th>Aksi</th>
-                        <th>Doc ID</th>
-                        <th>Status</th>
-                        <th>Detail Keterangan</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for l in logs %}
-                    <tr>
-                        <td>#{{ l.log_id }}</td>
-                        <td>{{ l.timestamp }}</td>
-                        <td><strong>{{ l.actor }}</strong></td>
-                        <td><code>{{ l.action }}</code></td>
-                        <td>{{ l.doc_id if l.doc_id else '-' }}</td>
-                        <td><strong>{{ l.status_result }}</strong></td>
-                        <td>{{ l.details }}</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-        {% endif %}
-    </div>
+    </main>
+    <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
 </body>
 </html>

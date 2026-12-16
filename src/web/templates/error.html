@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ title }} - DocSeal</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+</head>
+<body>
+    <main class="login-page">
+        <div class="login-card">
+            <h1>DocSeal</h1>
+            <p class="error-code" aria-hidden="true">{{ code }}</p>
+            <h2 class="error-title">{{ title }}</h2>
+            <p class="sub">{{ text }}</p>
+            <a href="{{ home }}" class="btn btn-block">Kembali ke halaman utama</a>
+        </div>
+    </main>
+</body>
+</html>

@@ -1,235 +1,279 @@
-# DocSeal — Sistem Proteksi, Verifikasi Integritas, dan Tata Kelola Arsip Digital
+# DocSeal: Proteksi, Verifikasi Integritas, dan Tata Kelola Arsip Digital
 
-**DocSeal** adalah sistem perlindungan dokumen digital berbasis *on-premise* lokal yang dirancang untuk menjaga keaslian berkas (*integrity*), kerahasiaan arsip sensitif (*confidentiality*), serta akuntabilitas aktivitas pengguna (*non-repudiation*) melalui skema berjenjang **Maker-Checker Approval**.
+**DocSeal** menjaga arsip PDF kantor tetap asli, rahasia, dan bisa dipertanggungjawabkan. Setiap dokumen dicatat sidik jari SHA-256-nya, dokumen sensitif bisa dikunci dengan AES-256-GCM, dokumen dari Staf baru sah setelah disetujui Operator atau Admin (*maker-checker*), dan setiap tindakan pengguna masuk ke log audit yang tidak bisa diubah. Semuanya berjalan di satu komputer kantor (*on-premise*) tanpa internet, lewat Web UI lokal maupun CLI.
 
-Proyek ini dikembangkan untuk mata kuliah **Applied Cyber Security** dengan implementasi pada **Kantor Kementerian Haji dan Umrah Kabupaten Tabanan**.
+Proyek ini dibuat untuk mata kuliah **Applied Cyber Security** dengan studi kasus **Kantor Kementerian Haji dan Umrah Kabupaten Tabanan**.
 
-> **Catatan Etika & Keamanan Data:** Seluruh pengujian dan simulasi bawaan pada repositori ini menggunakan **100% Data Dummy (Fiktif)** pada lingkungan lokal terisolasi (*On-Premise Environment*) dan seluruh berkas di dalam folder `data/` dikecualikan dari repositori publik melalui `.gitignore`.
+> **Catatan etika data:** seluruh pengujian dan simulasi di repositori ini memakai **data dummy (fiktif)**. Isi folder `data/` (database, PDF, file `.seal`, CSV, backup) dikecualikan dari repositori lewat `.gitignore`.
 
----
+<p align="center">
+  <img src="docs/screenshots_role/04_operator_web.png" alt="Dashboard DocSeal untuk role Operator" width="820">
+  <br><em>Dashboard Operator: daftarkan dokumen, cek keaslian, kunci/buka dokumen, dan setujui pengajuan Staf.</em>
+</p>
 
-## Tim Pengembang
+## Tim pengembang
+
 * **Indra**
 * **Bagas**
 * **Yosuanry**
 
 ---
 
-## Fitur Keamanan & Operasional Utama
+## Tampilan aplikasi
 
-1. **SHA-256 Integrity Verification, Chunking, & Batch Scan:**
-   * Menghitung sidik jari digital (*cryptographic hash*) berkas secara bertahap per blok `4096 bytes` (4 KB) untuk efisiensi memori dan mendeteksi modifikasi sekecil 1 bit (*Avalanche Effect*).
-   * Dilengkapi fitur **Batch Integrity Scan** untuk memindai keutuhan seluruh arsip lokal yang telah disetujui (`APPROVED`) guna mendeteksi kehilangan file fisik (`MISSING`) atau manipulasi langsung di media penyimpanan (*Direct Disk Tampering* / `MODIFIED`).
-   * **Cetak Berita Acara Verifikasi (PDF Resmi):** Menerbitkan dokumen Berita Acara Verifikasi berkop **Kantor Kementerian Haji dan Umrah Kabupaten Tabanan** secara otomatis setelah pemeriksaan keaslian dokumen.
-2. **Maker-Checker Document Approval, Smart Deduplication, & Auto-Versioning:**
-   * **Alur Persetujuan Berjenjang (*Maker-Checker*):** Berkas yang diunggah oleh `Staf` otomatis masuk ke antrean `PENDING` dan baru sah menjadi arsip resmi setelah disetujui (`APPROVED`) atau ditolak (`REJECTED`) oleh `Operator` atau `Admin` (baik via CLI maupun Web UI). Unggahan langsung oleh `Operator` / `Admin` otomatis berstatus `APPROVED`.
-   * Menolak pengunggahan ulang berkas yang memiliki nilai hash SHA-256 identik 100% meskipun nama filenya diubah.
-   * Menaikkan versi dokumen secara otomatis (`v1` -> `v2`, dst.) apabila dokumen dengan nama entitas yang sama diperbarui isinya, tanpa menimpa file fisik versi sebelumnya.
-3. **AES-256-GCM File Encryption & Decryption (`.seal`):**
-   * Mengunci berkas sensitif (*Data-at-Rest*) yang telah berstatus `APPROVED` menggunakan algoritma **AES-256 mode GCM (*Galois/Counter Mode*)** dengan penurunan kunci **PBKDF2-HMAC-SHA256** (100.000 iterasi, 16-byte *Salt*, dan 12-byte *Nonce*).
-   * Dilengkapi *Authentication Tag* bawaan untuk menolak dekripsi jika *passphrase* salah atau file `.seal` telah dimodifikasi.
-4. **Role-Based Access Control (RBAC), Sesi CLI Bertanda Tangan HMAC, & Brute-Force Protection:**
-   * Pembatasan hak akses ketat berdasarkan 4 peran fungsional instansi (`Admin`, `Operator`, `Staf`, `Auditor`), manajemen pengguna (`MANAGE_USERS`) khusus Admin, serta fitur **Ganti Password Mandiri** untuk seluruh pegawai.
-   * Sesi login CLI wajib memasukkan sandi tersembunyi (*interactive password prompt*), dilindungi tanda tangan kriptografi `HMAC-SHA256` pada `.cli_session`, serta dapat diakhiri kapan saja dengan perintah `logout` / `exit`.
-   * Pengamanan kredensial menggunakan *salted PBKDF2-HMAC-SHA256*, proteksi *Timing Attack* (`hmac.compare_digest`), serta penguncian akun sementara (*Account Lockout*) apabila terjadi ≥ 5 kali gagal login beruntun dalam 15 menit terakhir.
-5. **Database-Enforced Immutable Audit Trail, CSV Export, & System Backup (`.ZIP`):**
-   * Pencatatan jejak aktivitas bersifat *append-only* untuk melacak waktu, pelaku, jenis aksi (`LOGIN`, `LOGOUT`, `UPLOAD`, `APPROVE`, `REJECT`, `VERIFY`, `EXPORT_CERTIFICATE`, `BATCH_SCAN`, `ENCRYPT`, `DECRYPT`, `DOWNLOAD_SEAL`, `MANAGE_USERS`, `CHANGE_PASSWORD`, `EXPORT_LOGS`, `SYSTEM_BACKUP`), dan status hasilnya (termasuk percobaan `ACCESS_DENIED`).
-   * Dilindungi oleh **SQLite Triggers** (`BEFORE UPDATE` dan `BEFORE DELETE`) yang memblokir upaya modifikasi maupun penghapusan log secara paksa, mendukung ekspor laporan ke `.CSV`, serta fitur **Backup Sistem & Arsip Satu Klik (`.ZIP`)** khusus Admin.
-6. **Input Validation & Anti-Path Traversal Hardening:**
-   * Memverifikasi *magic header* 5-byte pertama berkas unggahan (`%PDF-`), membatasi ukuran maksimum berkas (`MAX_FILE_SIZE = 10 MB`) untuk mencegah *Memory Exhaustion DoS*, mengisolasi path menggunakan `Path.resolve().is_relative_to()`, dan menggunakan *SQL Parameterization* (`?`) 100%.
-7. **Dual Interface (CLI Ringkas & Local Web UI) + 1-Click Launcher:**
-   * Dapat dioperasikan melalui antarmuka baris perintah (CLI) dengan argumen posisional ringkas maupun antarmuka Web Lokal (Flask) bebas ketergantungan internet (*offline-ready*) melalui *launcher* satu klik (`Start_DocSeal.bat` untuk Windows dan `start_docseal.sh` untuk Linux).
+Web UI memakai tema gelap "Ruang Kendali" (aksen amber, font Public Sans dan JetBrains Mono). Semua CSS, JS, dan font disimpan di `src/web/static/`, jadi halaman tetap tampil utuh tanpa koneksi internet. Isi dashboard menyesuaikan role yang sedang login.
+
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots_role/01_login.png" alt="Halaman login"><br><b>Login</b></td>
+    <td width="50%" align="center"><img src="docs/screenshots_role/02_staf_web.png" alt="Dashboard Staf"><br><b>Staf</b>: ajukan dokumen (status Menunggu) dan cek keaslian</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots_role/06_auditor_web.png" alt="Dashboard Auditor"><br><b>Auditor</b>: cek keaslian dan pindai semua arsip</td>
+    <td align="center"><img src="docs/screenshots_role/07_auditor_log.png" alt="Log aktivitas Auditor"><br><b>Log aktivitas</b>: jejak audit yang tidak bisa diubah, bisa diunduh sebagai CSV</td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots_role/09_admin_web.png" alt="Dashboard Admin" width="640"><br><b>Admin</b>: semua fitur, ditambah kelola pengguna dan unduh backup <code>.zip</code></td>
+  </tr>
+</table>
+
+<details>
+<summary><b>Tampilan CLI per role</b> (klik untuk membuka)</summary>
+
+| Role | Tangkapan layar |
+| :--- | :--- |
+| Staf | ![CLI Staf](docs/screenshots_role/03_staf_cli.png) |
+| Operator | ![CLI Operator](docs/screenshots_role/05_operator_cli.png) |
+| Auditor | ![CLI Auditor](docs/screenshots_role/08_auditor_cli.png) |
+| Admin | ![CLI Admin](docs/screenshots_role/10_admin_cli.png) |
+
+</details>
 
 ---
 
-## Struktur Arsitektur Proyek
+## Cara kerja singkat
+
+```mermaid
+flowchart LR
+    A[Staf unggah PDF] --> B{Validasi<br>header %PDF- dan maks 10 MB}
+    B -- gagal --> X[Ditolak]
+    B -- lolos --> C[Hitung SHA-256<br>per blok 4 KB]
+    C --> D{Hash sudah ada?}
+    D -- ya --> X2[DUPLICATE, tidak disimpan]
+    D -- nama sama, isi beda --> E[Versi baru v2, v3, ...]
+    D -- baru --> F[Versi v1]
+    E --> G[Status PENDING]
+    F --> G
+    G --> H{Operator / Admin}
+    H -- Setujui --> I[APPROVED: arsip resmi]
+    H -- Tolak --> J[REJECTED]
+    I --> K[Verifikasi salinan + Berita Acara PDF]
+    I --> L[Kunci ke .seal AES-256-GCM]
+    I --> M[Batch scan: MODIFIED / MISSING]
+```
+
+1. **Daftar.** PDF diperiksa *magic header*-nya (`%PDF-`) dan ukurannya (maks 10 MB), lalu sidik jari SHA-256 dihitung per blok 4 KB. File yang isinya identik dengan arsip lama ditolak walaupun namanya diganti. Nama yang sama dengan isi berbeda otomatis menjadi versi berikutnya tanpa menimpa versi lama.
+2. **Setujui.** Unggahan Staf berstatus `PENDING` sampai Operator atau Admin menyetujui (`APPROVED`) atau menolaknya (`REJECTED`). Unggahan Operator dan Admin langsung `APPROVED`.
+3. **Periksa.** Salinan dokumen dibandingkan dengan hash yang tercatat. Hasilnya bisa dicetak sebagai Berita Acara Verifikasi (PDF berkop instansi). *Batch scan* memeriksa semua arsip `APPROVED` di disk sekaligus dan melaporkan file yang berubah (`MODIFIED`) atau hilang (`MISSING`).
+4. **Kunci.** Dokumen `APPROVED` bisa dienkripsi menjadi `.seal` dengan passphrase. Passphrase salah atau file `.seal` yang diutak-atik membuat dekripsi gagal karena *authentication tag* GCM tidak cocok.
+5. **Catat.** Setiap tindakan, termasuk percobaan yang ditolak (`ACCESS_DENIED`), tersimpan di tabel `audit_logs`. Trigger SQLite memblokir `UPDATE` dan `DELETE` pada tabel itu.
+
+---
+
+## Fitur keamanan
+
+| Area | Implementasi |
+| :--- | :--- |
+| Integritas | SHA-256 per blok 4096 byte, deteksi duplikat, *auto-versioning*, batch scan, Berita Acara Verifikasi PDF |
+| Kerahasiaan | AES-256-GCM, kunci diturunkan dengan PBKDF2-HMAC-SHA256 (100.000 iterasi, salt 16 byte, nonce 12 byte), ekstensi `.seal` |
+| Akses | RBAC 4 role, alur *maker-checker*, password ber-salt PBKDF2-HMAC-SHA256, perbandingan `hmac.compare_digest`, akun dikunci sementara setelah 5 kali gagal login dalam 15 menit |
+| Sesi CLI | Sandi diketik tersembunyi, file `.cli_session` ditandatangani HMAC-SHA256, akhiri dengan `logout` / `exit` |
+| Web | Token CSRF di setiap form POST, cookie sesi `HttpOnly` dan `SameSite=Lax`, batas unggah 10 MB, halaman error sendiri, aset 100% lokal |
+| Input | Validasi header PDF, isolasi path dengan `Path.resolve().is_relative_to()`, query SQL berparameter (`?`) |
+| Audit | Log *append-only* dijaga trigger `BEFORE UPDATE` / `BEFORE DELETE`, ekspor CSV, backup sistem `.zip` khusus Admin |
+
+Aksi yang tercatat di log: `LOGIN`, `LOGOUT`, `UPLOAD`, `APPROVE`, `REJECT`, `VERIFY`, `EXPORT_CERTIFICATE`, `BATCH_SCAN`, `ENCRYPT`, `DECRYPT`, `DOWNLOAD_SEAL`, `MANAGE_USERS`, `CHANGE_PASSWORD`, `EXPORT_LOGS`, `SYSTEM_BACKUP`. Waktu ditampilkan dalam zona waktu lokal server (misalnya WITA).
+
+---
+
+## Hak akses per role
+
+`seed.py` membuat 4 akun bawaan berikut. **Ganti password-nya sebelum dipakai di luar demo.**
+
+| Role | Username | Password | Izin (`ROLE_PERMISSIONS`) | Tugas |
+| :--- | :--- | :--- | :--- | :--- |
+| **Admin** | `admin` | `admin123` | `UPLOAD`, `APPROVE`, `VERIFY`, `ENCRYPT`, `DECRYPT`, `VIEW_LOGS`, `MANAGE_USERS` | Mengelola akun pegawai, menyetujui dokumen, operasi kriptografi, membaca log, membuat backup `.zip` |
+| **Operator** | `operator` | `operator123` | `UPLOAD`, `APPROVE`, `VERIFY`, `ENCRYPT`, `DECRYPT` | *Checker*: meninjau unggahan Staf, mengunggah revisi resmi, mengunci dan membuka `.seal` |
+| **Staf** | `staf` | `staf123` | `UPLOAD`, `VERIFY` | *Maker*: mengajukan dokumen ke antrean `PENDING`, mengecek keaslian, mencetak Berita Acara |
+| **Auditor** | `auditor` | `auditor123` | `VERIFY`, `VIEW_LOGS` | Pengawas: memeriksa keutuhan arsip dan mengekspor log ke CSV tanpa hak mengubah data |
+
+Semua role bisa mengganti password sendiri dan menjalankan batch scan.
+
+---
+
+## Instalasi dan menjalankan
+
+Butuh Python 3.10 atau lebih baru.
+
+### A. Launcher satu klik
+
+* **Linux / macOS:** `./start_docseal.sh`
+* **Windows:** klik dua kali `Start_DocSeal.bat`
+
+Launcher menyiapkan database (jika belum ada) lalu membuka server di `http://127.0.0.1:5000`.
+
+### B. Instalasi manual
+
+```bash
+git clone https://github.com/Indracahya-sec/DocSeal.git
+cd DocSeal
+python3 -m venv venv
+source venv/bin/activate          # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+pip install -e .                  # memasang perintah `docseal`
+
+python3 -m src.database.seed      # buat tabel, trigger, dan 4 akun bawaan
+python3 -m tests.generate_dummy --default   # buat PDF dummy di data/dummy_docs/
+python3 main.py                   # Web UI di http://127.0.0.1:5000
+```
+
+### Variabel lingkungan
+
+| Variabel | Fungsi |
+| :--- | :--- |
+| `DOCSEAL_SECRET_KEY` | Kunci sesi Flask. Jika kosong, dibuat acak setiap server dinyalakan (semua sesi login hilang saat restart). |
+| `DOCSEAL_DEMO=1` | Mode demo: menampilkan akun simulasi di halaman login dan tombol "Buat PDF Contoh" di dashboard. |
+
+Contoh: `DOCSEAL_DEMO=1 python3 main.py`
+
+---
+
+## Memakai CLI
+
+CLI punya dua mode:
+
+1. **Shell interaktif.** Ketik `docseal` (jika `venv` aktif) atau `./docseal`. Prompt `[belum-login@docseal]>` muncul, lalu perintah bisa diketik langsung: `login admin`, `status`, `upload ...`, `logout` untuk ganti akun, `exit` untuk kembali ke terminal.
+2. **Satu baris.** `docseal <perintah>` atau `./docseal <perintah>` langsung dari terminal.
+
+Nama file otomatis dicari di `data/dummy_docs/`, jadi cukup tulis `Berkas_Jamaah_01` tanpa path dan tanpa `.pdf`. Sandi, passphrase enkripsi, dan sandi akun baru selalu ditanyakan secara tersembunyi, tidak diketik sebagai argumen. Daftar lengkap perintah: `./docseal --help`.
+
+### Persiapan demo
+
+```bash
+./docseal reset -y                       # kosongkan database & arsip percobaan (ID mulai dari 1)
+python3 -m tests.generate_dummy --default
+./docseal generate Surat_Rekomendasi_01  # PDF berisi paragraf otomatis
+```
+
+### 1. Staf (maker)
+
+```bash
+./docseal login staf                     # sandi: staf123
+./docseal upload Berkas_Jamaah_01        # masuk antrean PENDING
+./docseal upload Berkas_Salah_02
+./docseal approve 1                      # ditolak: ACCESS_DENIED (tercatat di log)
+./docseal exit
+```
+
+### 2. Operator (checker)
+
+```bash
+./docseal login operator                 # sandi: operator123
+./docseal pending                        # lihat antrean
+./docseal approve 1                      # bisa pakai ID atau nama dokumen
+./docseal reject 2
+
+./docseal upload Surat_Rekomendasi_01                     # langsung APPROVED
+./docseal upload Berkas_Jamaah_01_Copy                    # ditolak: DUPLICATE
+./docseal upload Berkas_Jamaah_01_Revisi Berkas_Jamaah_01 # jadi Berkas_Jamaah_01 v2
+
+./docseal verify 1 Berkas_Jamaah_01 --cert   # cek keaslian + Berita Acara PDF
+./docseal encrypt 1                          # passphrase ditanyakan dua kali
+./docseal decrypt 1
+./docseal exit
+```
+
+### 3. Auditor
+
+```bash
+./docseal login auditor                  # sandi: auditor123
+./docseal scan                           # batch scan semua arsip APPROVED
+./docseal logs                           # 20 aktivitas terbaru
+./docseal export                         # data/DocSeal_Audit_Trail.csv
+./docseal exit
+```
+
+### 4. Admin
+
+```bash
+./docseal login admin                    # sandi: admin123
+./docseal users
+./docseal add-user staf_tabanan staf     # sandi akun baru ditanyakan
+./docseal passwd                         # ganti sandi sendiri
+./docseal list
+./docseal backup                         # data/DocSeal_System_Backup.zip
+./docseal exit
+```
+
+Simulasi otomatis dari unggah sampai ekspor log bisa dijalankan dengan `python3 run_demo.py`. Perhatian: skrip ini menghapus `data/docseal.db` lalu membuat ulang dari awal.
+
+---
+
+## Struktur proyek
 
 ```text
 DocSeal/
-├── main.py                              # Entry point utama Server Web UI Lokal
-├── docseal                              # Wrapper CLI singkat (./docseal <command>)
-├── Start_DocSeal.bat                    # Launcher 1-klik untuk komputer Windows mitra
-├── start_docseal.sh                     # Launcher 1-klik untuk komputer Linux/macOS
-├── run_demo.py                          # Skrip simulasi otomatis end-to-end (1-click demo)
-├── pytest.ini                           # Konfigurasi path pengujian otomatis pytest
-├── requirements.txt                     # Daftar dependensi pustaka Python
+├── main.py                       # Entry point Web UI lokal
+├── docseal                       # Wrapper CLI (./docseal <perintah>), bisa dipanggil dari folder mana pun
+├── Start_DocSeal.bat             # Launcher Windows
+├── start_docseal.sh              # Launcher Linux/macOS
+├── run_demo.py                   # Simulasi otomatis end-to-end (menghapus database lama)
+├── pyproject.toml                # Paket Python + perintah `docseal`
+├── requirements.txt
+├── pytest.ini
 ├── docs/
-│   ├── FLOWCHART_ARSITEKTUR.md          # Flowchart interaktif arsitektur & tautan baris kode
-│   └── DOKUMEN_SERAH_TERIMA_MITRA.md    # Template BAST, Form UAT, & SOP untuk instansi mitra
-├── data/
-│   ├── docseal.db                       # Database SQLite3 lokal (Users, Documents, Audit Logs)
-│   ├── dummy_docs/                      # Penyimpanan berkas PDF & Berita Acara Verifikasi
-│   └── encrypted/                       # Penyimpanan berkas terenkripsi (.seal)
+│   ├── FLOWCHART_ARSITEKTUR.md          # Flowchart arsitektur dan tautan ke baris kode
+│   ├── DOKUMEN_SERAH_TERIMA_MITRA.md    # Templat BAST, form UAT, dan SOP mitra
+│   ├── LAPORAN_PROGRES_PROJECT.md
+│   └── screenshots_role/                # Tangkapan layar Web UI dan CLI per role
+├── data/                         # Tidak ikut di-commit
+│   ├── docseal.db                # SQLite: users, documents, audit_logs
+│   ├── dummy_docs/               # PDF arsip dan Berita Acara
+│   └── encrypted/                # File .seal
 ├── src/
-│   ├── config.py                        # Konfigurasi path, batas ukuran file, & sanitasi path
-│   ├── core/                            # Mesin kriptografi & logika keamanan inti
-│   │   ├── audit.py                     # Pencatat audit_logs, ekspor CSV, & backup sistem (.zip)
-│   │   ├── crypto.py                    # Enkripsi & dekripsi dokumen dengan AES-256-GCM
-│   │   ├── hasher.py                    # Validasi PDF, SHA-256, approval, versioning, & batch scan
-│   │   └── rbac.py                      # Autentikasi, ganti password, lockout, & matriks 4 role
-│   ├── database/                        # Manajemen database SQLite3
-│   │   ├── connection.py                # Context manager db_session() & PRAGMA foreign_keys
-│   │   ├── models.py                    # Skema tabel & Trigger Immutable Audit Trail
-│   │   └── seed.py                      # Inisialisasi skema & 4 akun default RBAC
+│   ├── config.py                 # Path, batas ukuran file, SECRET_KEY, DEMO_MODE
+│   ├── core/
+│   │   ├── hasher.py             # Validasi PDF, SHA-256, approval, versioning, batch scan
+│   │   ├── crypto.py             # AES-256-GCM (.seal)
+│   │   ├── rbac.py               # Login, lockout, ganti password, matriks 4 role
+│   │   ├── audit.py              # audit_logs, ekspor CSV, backup .zip
+│   │   └── timefmt.py            # Ubah timestamp UTC SQLite ke waktu lokal
+│   ├── database/
+│   │   ├── connection.py         # db_session() dan PRAGMA foreign_keys
+│   │   ├── models.py             # Skema tabel dan trigger log immutable
+│   │   └── seed.py               # Inisialisasi skema dan 4 akun bawaan
 │   ├── cli/
-│   │   └── main_cli.py                  # Antarmuka Command Line Interface (sesi login & argumen ringkas)
+│   │   └── main_cli.py           # CLI: shell interaktif dan perintah satu baris
 │   └── web/
-│       ├── app.py                       # Backend server Web UI lokal (Flask)
-│       └── templates/                   # Antarmuka HTML (login.html & dashboard.html)
+│       ├── app.py                # Server Flask, CSRF, RBAC per route
+│       ├── templates/            # login.html, dashboard.html, error.html
+│       └── static/               # app.css, JS, font lokal (lisensi OFL)
 └── tests/
-    ├── generate_dummy.py                # Generator PDF dummy paragraf & Berita Acara Verifikasi PDF
-    ├── test_crypto.py                   # Unit test otomatis modul AES-256-GCM
-    ├── test_hasher.py                   # Unit test otomatis modul SHA-256 & Versioning
-    └── test_rbac_audit_web.py           # Unit test RBAC, Approval, Immutable Trigger, & Web UI
+    ├── generate_dummy.py         # Generator PDF dummy dan Berita Acara
+    ├── test_crypto.py
+    ├── test_hasher.py
+    ├── test_rbac_audit_web.py    # RBAC, approval, trigger immutable, route web
+    └── test_web_theme.py         # Aset tema lokal, tanpa request ke internet
 ```
 
-* **Diagram Alur Kode Interaktif:** Lihat [docs/FLOWCHART_ARSITEKTUR.md](docs/FLOWCHART_ARSITEKTUR.md).
-* **Dokumen BAST, Form UAT, & Panduan Dokumentasi Mitra:** Lihat [docs/DOKUMEN_SERAH_TERIMA_MITRA.md](docs/DOKUMEN_SERAH_TERIMA_MITRA.md).
+Diagram alur kode yang lebih rinci ada di [docs/FLOWCHART_ARSITEKTUR.md](docs/FLOWCHART_ARSITEKTUR.md). Dokumen serah terima untuk instansi ada di [docs/DOKUMEN_SERAH_TERIMA_MITRA.md](docs/DOKUMEN_SERAH_TERIMA_MITRA.md).
 
 ---
 
-## Matriks Hak Akses (RBAC) & Pembagian Tugas Pegawai
-
-Saat database diinisialisasi (`seed.py`), sistem menyediakan 4 akun bawaan sesuai struktur tata kelola arsip instansi:
-
-| Role | Username | Password | Hak Akses (`ROLE_PERMISSIONS`) | Fungsi & Tugas Utama |
-| :--- | :--- | :--- | :--- | :--- |
-| **Admin** | `admin` | `admin123` | `UPLOAD`, `APPROVE`, `VERIFY`, `ENCRYPT`, `DECRYPT`, `VIEW_LOGS`, `MANAGE_USERS` | Pengelola penuh sistem: manajemen akun pegawai baru, persetujuan dokumen, operasi kriptografi, audit log, serta backup sistem `.ZIP`. |
-| **Operator** | `operator` | `operator123` | `UPLOAD`, `APPROVE`, `VERIFY`, `ENCRYPT`, `DECRYPT` | Petugas teknis arsip (*Checker*): meninjau (`approve`/`reject`) unggahan Staf, mengunggah revisi resmi, serta mengenkripsi/mendekripsi arsip `.seal`. |
-| **Staf** | `staf` | `staf123` | `UPLOAD`, `VERIFY` | Petugas pelayanan (*Maker*): mengajukan berkas baru ke antrean `PENDING`, memverifikasi keaslian dokumen, mencetak Berita Acara PDF, & *Batch Scan*. |
-| **Auditor** | `auditor` | `auditor123` | `VERIFY`, `VIEW_LOGS` | Pengawas independen: memeriksa keutuhan seluruh arsip (`scan`/`verify`) dan mengekspor jejak *Immutable Audit Trail* ke `.CSV` tanpa hak ubah data. |
-
----
-
-## Cara Instalasi & Menjalankan Sistem
-
-### A. Menjalankan Cepat dengan Launcher Satu Klik
-* **Linux / macOS:**
-  ```bash
-  ./start_docseal.sh
-  ```
-* **Windows (PC Kantor Mitra):**
-  Klik 2x pada berkas **`Start_DocSeal.bat`**.
-
-### B. Instalasi Manual dari Awal
-1. **Masuk ke direktori proyek dan aktifkan *Virtual Environment* (`venv`):**
-   ```bash
-   cd ~/Desktop/DocSeal
-   python3 -m venv venv
-   source venv/bin/activate
-   pip install -r requirements.txt
-   ```
-
-2. **Inisialisasi Database SQLite3 & Akun Default RBAC:**
-   ```bash
-   python3 -m src.database.seed
-   ```
-
-3. **Bangkitkan Berkas PDF Dummy untuk Pengujian:**
-   ```bash
-   python3 -m tests.generate_dummy --default
-   ./docseal generate Surat_Rekomendasi_01
-   ```
-
-4. **Jalankan Server Web UI Lokal (`http://127.0.0.1:5000`):**
-   ```bash
-   python3 main.py
-   ```
-
----
-
-## Panduan Penggunaan Antarmuka CLI & Alur Demo Per Role
-
-Gunakan wrapper `./docseal` (atau `python3 -m src.cli.main_cli` di Windows). Setiap pegawai cukup melakukan `login` satu kali (wajib memasukkan sandi secara interaktif) dan mengakhiri sesi dengan `exit` / `logout`. Argumen file otomatis mengenali berkas di `data/dummy_docs/` tanpa perlu menuliskan path panjang atau ekstensi `.pdf`.
-
-### Persiapan Awal (Opsional: Reset Bersih & Buat Dokumen Dummy)
-```bash
-# Reset database & arsip percobaan agar ID kembali mulai dari 1
-./docseal reset -y
-
-# Bangkitkan paket dokumen simulasi bawaan & dokumen paragraf interaktif
-python3 -m tests.generate_dummy --default
-./docseal generate Surat_Rekomendasi_01
-```
-
-### 1. Role STAF (*Maker* — Pengajuan Berkas & Pemeriksaan Layanan)
-```bash
-./docseal login staf                  # Masukkan sandi: staf123
-
-# Unggah berkas jamaah -> otomatis masuk status PENDING menunggu persetujuan
-./docseal upload Berkas_Jamaah_01
-./docseal upload Berkas_Salah_02
-
-# Uji pembatasan RBAC: Staf ditolak jika mencoba menyetujui dokumen sendiri
-./docseal approve 1                   # [ACCESS_DENIED]
-
-./docseal exit
-```
-
-### 2. Role OPERATOR (*Checker* — Review Approval, Versioning, & Enkripsi `.seal`)
-```bash
-./docseal login operator              # Masukkan sandi: operator123
-
-# Cek daftar antrean dokumen PENDING dari Staf, lalu setujui / tolak (bisa pakai ID atau Nama)
-./docseal pending
-./docseal approve 1
-./docseal reject 2
-
-# Unggah dokumen langsung oleh Operator -> otomatis berstatus APPROVED
-./docseal upload Surat_Rekomendasi_01
-
-# Uji Smart Deduplication (ditolak) & Auto-Versioning (otomatis naik ke v2)
-./docseal upload Berkas_Jamaah_01_Copy
-./docseal upload Berkas_Jamaah_01_Revisi Berkas_Jamaah_01
-
-# Verifikasi integritas dokumen & terbitkan Berita Acara Verifikasi PDF resmi (--cert)
-./docseal verify 1 Berkas_Jamaah_01 --cert
-
-# Kunci arsip sensitif ke format AES-256-GCM (.seal) & dekripsi kembali
-./docseal encrypt 1 KunciRahasia2026
-./docseal decrypt 1 KunciRahasia2026
-
-./docseal exit
-```
-
-### 3. Role AUDITOR (Pengawasan Independen & Ekspor Laporan Audit)
-```bash
-./docseal login auditor               # Masukkan sandi: auditor123
-
-# Pindai keutuhan seluruh arsip yang telah APPROVED sekaligus (Batch Integrity Scan)
-./docseal scan
-
-# Tampilkan 20 riwayat Audit Trail terbaru (termasuk bukti ACCESS_DENIED) & ekspor ke CSV
-./docseal logs
-./docseal export
-
-./docseal exit
-```
-
-### 4. Role ADMIN (Manajemen Akun Pegawai & Backup Sistem Lengkap)
-```bash
-./docseal login admin                 # Masukkan sandi: admin123
-
-# Lihat daftar akun pegawai, tambah akun baru, & ganti sandi mandiri
-./docseal users
-./docseal add-user staf_tabanan staf2026 staf
-./docseal passwd
-
-# Lihat seluruh arsip terdaftar & buat paket Backup Sistem Lengkap (.ZIP)
-./docseal list
-./docseal backup
-
-./docseal exit
-```
-
----
-
-## Pengujian Otomatis & Validasi Keamanan Kode
-
-Proyek ini telah dilengkapi rangkaian verifikasi fungsional, *linter*, dan pemindaian keamanan statis (*SAST*):
+## Pengujian
 
 ```bash
-./venv/bin/ruff check src/ tests/
-./venv/bin/bandit -r src/
-./venv/bin/python -m pytest -v
+./venv/bin/python -m pytest -v        # 32 tes, semua memakai data dummy
+./venv/bin/ruff check src/ tests/     # linter
+./venv/bin/bandit -r src/             # pemindaian keamanan statis (SAST)
 ```

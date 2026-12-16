@@ -32,6 +32,25 @@ def _derive_aes256_key(passphrase: str, salt: bytes) -> bytes:
     ).derive(passphrase.encode())
 
 
+def _new_seal_path(doc: Any) -> Path:
+    """Lokasi .seal unik per dokumen: diawali doc_id agar dokumen bernama file sama tidak saling menimpa."""
+    name = f"doc{doc['doc_id']}_{Path(doc['file_path']).stem}_v{doc['version']}.seal"
+    return resolve_safe_path(name, target_dir=ENCRYPTED_DIR, root_dir=ENCRYPTED_DIR)
+
+
+def seal_path_for(doc: Any) -> Path:
+    """Mencari file .seal milik dokumen untuk dibaca.
+
+    Arsip lama berformat '<stem>_v<versi>.seal' tetap dikenali bila belum ada format barunya.
+    """
+    stem, version = Path(doc["file_path"]).stem, doc["version"]
+    current = _new_seal_path(doc)
+    if current.exists():
+        return current
+    legacy = resolve_safe_path(f"{stem}_v{version}.seal", target_dir=ENCRYPTED_DIR, root_dir=ENCRYPTED_DIR)
+    return legacy if legacy.exists() else current
+
+
 def encrypt_document(doc_id: int, passphrase: str, user_id: int) -> dict[str, Any]:
     """Mengenkripsi berkas dokumen dengan AES-256-GCM dan menyimpannya sebagai .seal."""
     ensure_directories()
@@ -41,6 +60,10 @@ def encrypt_document(doc_id: int, passphrase: str, user_id: int) -> dict[str, An
             raise ValueError(f"Dokumen ID {doc_id} tidak ditemukan.")
         if doc["approval_status"] != "APPROVED":
             raise ValueError(f"Dokumen ID {doc_id} berstatus {doc['approval_status']} (wajib APPROVED sebelum dienkripsi).")
+        if doc["is_encrypted"]:
+            raise ValueError(
+                f"Dokumen ID {doc_id} sudah terenkripsi. Enkripsi ulang ditolak agar passphrase lama tidak tertimpa."
+            )
 
         source_path = Path(doc["file_path"])
         if not source_path.exists():
@@ -53,10 +76,8 @@ def encrypt_document(doc_id: int, passphrase: str, user_id: int) -> dict[str, An
             nonce, source_path.read_bytes(), None
         )
 
-        seal_filename = f"{Path(source_path.name).stem}_v{doc['version']}.seal"
-        encrypted_path = resolve_safe_path(
-            seal_filename, target_dir=ENCRYPTED_DIR, root_dir=ENCRYPTED_DIR
-        )
+        encrypted_path = _new_seal_path(doc)
+        seal_filename = encrypted_path.name
         encrypted_path.write_bytes(salt + nonce + ciphertext)
         conn.execute("UPDATE documents SET is_encrypted = 1 WHERE doc_id = ?", (doc_id,))
 
@@ -108,7 +129,7 @@ def decrypt_document(
             doc_id=doc_id,
             details=f"Gagal dekripsi {enc_path.name}: Passphrase salah atau file korup",
         )
-        raise ValueError("Dekripsi gagal! Passphrase salah atau file telah dimodifikasi.") from exc
+        raise ValueError("Dekripsi gagal: passphrase salah, atau file .seal sudah rusak/diubah.") from exc
 
     out_path = Path(output_path)
     out_path.write_bytes(plaintext)

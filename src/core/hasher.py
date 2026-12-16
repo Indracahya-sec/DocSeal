@@ -1,13 +1,23 @@
 import hashlib
 import os
+import shutil
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from src.config import MAX_FILE_SIZE, PDF_MAGIC_HEADER
+from werkzeug.utils import secure_filename
+
+from src.config import MAX_FILE_SIZE, PDF_MAGIC_HEADER, resolve_safe_path
 from src.core.audit import log_action
 from src.core.rbac import has_permission
 from src.database.connection import db_session
+
+
+def _fmt_size(n: int) -> str:
+    """Ukuran berkas yang mudah dibaca: 10 MB, 512 KB, atau 32 byte."""
+    if n >= 1024 * 1024:
+        return f"{n / (1024 * 1024):.1f}".rstrip("0").rstrip(".") + " MB"
+    return f"{n // 1024} KB" if n >= 1024 else f"{n} byte"
 
 
 def validate_pdf_stream(file_obj: Any, max_size: int = MAX_FILE_SIZE) -> None:
@@ -19,9 +29,41 @@ def validate_pdf_stream(file_obj: Any, max_size: int = MAX_FILE_SIZE) -> None:
     file_obj.seek(0)
 
     if header != PDF_MAGIC_HEADER:
-        raise ValueError("Berkas ditolak! Header 5-byte pertama bukan dokumen PDF valid (%PDF-).")
+        raise ValueError("File ini bukan dokumen PDF. Pilih file berakhiran .pdf.")
     if size > max_size:
-        raise ValueError(f"Ukuran berkas ({size} bytes) melebihi batas keamanan maksimum ({max_size} bytes).")
+        raise ValueError(f"Ukuran file ({_fmt_size(size)}) melebihi batas maksimum {_fmt_size(max_size)}.")
+
+
+def validate_pdf_file(file_path: str | Path) -> None:
+    """Versi validate_pdf_stream untuk berkas di disk (dipakai CLI)."""
+    path = Path(file_path)
+    if path.is_dir():
+        raise ValueError(f"'{path}' adalah folder, bukan file. Sebutkan nama file PDF-nya.")
+    if not path.is_file():
+        raise FileNotFoundError(f"Berkas '{path}' tidak ditemukan. Periksa nama file atau jalankan 'list'.")
+    with path.open("rb") as f:
+        validate_pdf_stream(f)
+
+
+def store_document_file(
+    source: str | Path, doc_id: int, doc_name: str, version: int, target_dir: Path, move: bool = False
+) -> Path:
+    """Menyimpan file fisik dokumen ke arsip DocSeal dengan nama unik per doc_id, lalu mencatat path-nya.
+
+    move=True memindahkan file (unggahan sementara dari web); move=False menyalin (berkas milik pengguna di CLI).
+    """
+    src_path = Path(source)
+    ext = src_path.suffix.lower() or ".pdf"
+    final_name = f"doc{doc_id}_{secure_filename(Path(doc_name).name) or 'Dokumen'}_v{version}{ext}"
+    final_path = resolve_safe_path(final_name, target_dir=target_dir, root_dir=target_dir)
+    final_path.parent.mkdir(parents=True, exist_ok=True)
+    if move:
+        src_path.replace(final_path)
+    else:
+        shutil.copy2(src_path, final_path)
+    with db_session() as conn:
+        conn.execute("UPDATE documents SET file_path = ? WHERE doc_id = ?", (str(final_path), doc_id))
+    return final_path
 
 
 def calculate_sha256(file_path: str | Path) -> str:
@@ -29,6 +71,8 @@ def calculate_sha256(file_path: str | Path) -> str:
     path = Path(file_path)
     if not path.exists():
         raise FileNotFoundError(f"Berkas tidak ditemukan: {path}")
+    if not path.is_file():
+        raise ValueError(f"'{path}' adalah folder, bukan file. Sebutkan nama file PDF-nya.")
     if path.stat().st_size > MAX_FILE_SIZE:
         raise ValueError("Ukuran berkas melebihi batas keamanan maksimum.")
 
@@ -37,6 +81,14 @@ def calculate_sha256(file_path: str | Path) -> str:
         while chunk := f.read(4096):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def is_path_registered(file_path: str | Path) -> bool:
+    """Mengecek apakah sebuah path sudah menjadi file fisik dokumen terdaftar (agar tidak ditimpa)."""
+    target = str(Path(file_path).resolve())
+    with db_session() as conn:
+        paths = [r["file_path"] for r in conn.execute("SELECT file_path FROM documents WHERE approval_status != 'REJECTED'")]
+    return any(str(Path(p).resolve()) == target for p in paths)
 
 
 def register_document(
@@ -77,7 +129,7 @@ def register_document(
         )
         return {
             "status": "DUPLICATE",
-            "message": f"Ditolak! Isi file 100% identik dengan '{dup_data['doc_name']}' versi v{dup_data['version']}.",
+            "message": f"File ini sama persis dengan dokumen '{dup_data['doc_name']}' (v{dup_data['version']}) yang sudah terdaftar, jadi tidak didaftarkan lagi.",
             "sha256": file_hash,
         }
 

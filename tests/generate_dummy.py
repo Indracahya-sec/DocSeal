@@ -10,6 +10,7 @@ from fpdf.enums import XPos, YPos
 
 from src.config import DUMMY_DIR, ensure_directories, resolve_safe_path
 from src.core.audit import log_action
+from src.core.hasher import is_path_registered
 
 DEFAULT_TITLE = "DOKUMEN SIMULASI PENGUJIAN (DATA DUMMY)"
 
@@ -58,6 +59,10 @@ def create_custom_pdf(
             pdf.ln(3)
 
     out_path = resolve_safe_path(sanitize_pdf_filename(filename), target_dir=target_dir, root_dir=target_dir)
+    if out_path.exists() and is_path_registered(out_path):
+        raise ValueError(
+            f"Nama '{out_path.stem}' sudah dipakai file dokumen terdaftar. Pakai nama lain agar file itu tidak tertimpa."
+        )
     pdf.output(str(out_path))
     print(f"[+] Dokumen PDF berhasil dibuat: {out_path}")
     return out_path
